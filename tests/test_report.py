@@ -39,7 +39,7 @@ def test_render_includes_every_distribution_and_a_recommendation():
     text = rp.render(populated())
     for title in ("|dx| per report", "|dy| per report",
                   "displacement per report", "inter-report gap (us)",
-                  "events per drain", "drain-to-drain latency (us)"):
+                  "events per drain", "wake-to-drain latency (us)"):
         assert title in text
     assert "recommended thresholds" in text
     assert "single_report_delta" in text

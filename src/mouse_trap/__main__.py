@@ -235,9 +235,9 @@ def format_status(data: dict) -> str:
     lines.append(f"SYN_DROPPED  : {self_stats.get('syn_dropped')}")
     # Percentiles are bucket upper bounds, so a pNN can read higher than the
     # observed max.  Say so rather than let it look like a bug.
-    lines.append(f"drain latency: p50<={self_stats.get('drain_latency_p50_us')}us "
-                 f"p99<={self_stats.get('drain_latency_p99_us')}us "
-                 f"max={self_stats.get('max_drain_latency_us')}us "
+    lines.append(f"wake->drain  : p50<={self_stats.get('wake_to_drain_p50_us')}us "
+                 f"p99<={self_stats.get('wake_to_drain_p99_us')}us "
+                 f"max={self_stats.get('max_wake_to_drain_us')}us "
                  f"(pNN = bucket upper bound)")
     lines.append(f"device events: {self_stats.get('connects')} connects, "
                  f"{self_stats.get('disconnects')} disconnects")

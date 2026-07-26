@@ -109,14 +109,50 @@ def test_drain_carries_an_unterminated_report_between_drains(harness):
     assert harness.daemon.histogram.max_abs_dx == 40
 
 
-def test_drain_to_drain_latency_is_recorded(harness):
+def test_wake_to_drain_latency_is_measured_from_the_poll_wakeup(harness):
+    """The figure that detects a scheduling stall: how long the kernel sat
+    holding events we had not yet collected."""
+    harness.open_device()
+    woke = harness.clock.monotonic()
+    harness.clock.advance(0.012)          # batch window + any scheduling delay
+    harness.feed(motion(1, 1, 0))
+    harness.daemon.drain_once(woke)
+    assert harness.daemon.histogram.max_wake_to_drain_us == pytest.approx(
+        12000, abs=2)
+
+
+def test_an_idle_mouse_does_not_inflate_the_stall_histogram(harness):
+    """Time between drains is not the metric: leaving the mouse alone for a
+    minute must not be recorded as a minute of latency."""
+    harness.open_device()
+    harness.feed(motion(1, 1, 0))
+    harness.daemon.drain_once(harness.clock.monotonic())
+    harness.clock.advance(60.0)           # hand off the mouse
+    woke = harness.clock.monotonic()
+    harness.clock.advance(0.010)
+    harness.feed(motion(1, 1, 1000))
+    harness.daemon.drain_once(woke)
+    assert harness.daemon.histogram.max_wake_to_drain_us == pytest.approx(
+        10000, abs=2)
+
+
+def test_drain_without_a_wake_stamp_records_no_latency(harness):
     harness.open_device()
     harness.feed(motion(1, 1, 0))
     harness.daemon.drain_once()
-    harness.clock.advance(0.005)
-    harness.feed(motion(1, 1, 1000))
-    harness.daemon.drain_once()
-    assert harness.daemon.histogram.max_drain_latency_us == pytest.approx(5000, abs=2)
+    assert harness.daemon.histogram.drains == 1
+    assert sum(harness.daemon.histogram.wake_to_drain_us) == 0
+
+
+def test_step_measures_wake_to_drain_across_the_batch_window(harness):
+    """End to end: the window the daemon deliberately waits is counted as
+    latency, because it is time the kernel spent holding our events."""
+    harness.open_device()
+    harness.feed(motion_stream([(1, 1)] * 2))
+    harness.daemon.window.window_ms = 8.0
+    harness.daemon.step()
+    assert harness.daemon.histogram.max_wake_to_drain_us == pytest.approx(
+        8000, abs=100)
 
 
 def test_drain_updates_the_adaptive_window(cfg):

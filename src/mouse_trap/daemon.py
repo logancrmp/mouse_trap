@@ -119,7 +119,6 @@ class Daemon(ControlTarget):
         self.syn_dropped_times: list[float] = []
         self.disconnects = 0
         self.connects = 0
-        self.last_drain_mono: float | None = None
         self._resync_pending = False
         self._carry_dx = 0
         self._carry_dy = 0
@@ -235,8 +234,15 @@ class Daemon(ControlTarget):
         if window_s > 0:
             self.clock.sleep(window_s)
 
-    def drain_once(self) -> int:
+    def drain_once(self, woke_mono: float | None = None) -> int:
         """Read everything available and fold it into ring/histogram/threshold.
+
+        ``woke_mono`` is the monotonic time at which poll() reported the device
+        readable.  The delay from that moment to the end of this drain is the
+        figure that detects scheduling stalls, because it measures how long the
+        kernel sat holding events we had not yet collected.  Time between
+        drains is *not* that figure -- an idle mouse produces arbitrarily long
+        gaps that say nothing about whether we were starved.
 
         Returns the number of events kept.  Raises nothing: a device that
         disappeared mid-read is handled here and reported as 0 events.
@@ -256,10 +262,9 @@ class Daemon(ControlTarget):
 
         self.drains += 1
         self.events_seen += n_events
-        if self.last_drain_mono is not None:
-            latency_us = int((now - self.last_drain_mono) * 1_000_000)
-            self.histogram.add_drain(n_events, latency_us)
-        self.last_drain_mono = now
+        wake_to_drain_us = (None if woke_mono is None
+                            else max(0, int((now - woke_mono) * 1_000_000)))
+        self.histogram.add_drain(n_events, wake_to_drain_us)
         self.window.update(n_events)
 
         summary = ev.summarize(arr)
@@ -450,10 +455,14 @@ class Daemon(ControlTarget):
         if control_fd >= 0 and control_fd in ready_fds:
             self.control.service()
         if evdev_fd >= 0 and evdev_fd in ready_fds:
+            # the kernel had events waiting as of this instant; everything
+            # after it -- the batch window, control servicing, the read itself
+            # -- is delay we are accountable for
+            woke_mono = self.clock.monotonic()
             self._batch_wait(now)
             if control_fd >= 0:
                 self.control.service()
-            self.drain_once()
+            self.drain_once(woke_mono)
 
         self._housekeeping()
 
@@ -536,10 +545,10 @@ class Daemon(ControlTarget):
             "kernel_buffer_events": self.window.capacity,
             "fill_high_water": round(self.window.fill_high_water, 4),
             "batch_window_ms": round(self.window.window_ms, 3),
-            "drain_latency_p50_us": self.histogram.percentile("drain_latency_us", 50),
-            "drain_latency_p99_us": self.histogram.percentile("drain_latency_us", 99),
-            "drain_latency_p999_us": self.histogram.percentile("drain_latency_us", 99.9),
-            "max_drain_latency_us": self.histogram.max_drain_latency_us,
+            "wake_to_drain_p50_us": self.histogram.percentile("wake_to_drain_us", 50),
+            "wake_to_drain_p99_us": self.histogram.percentile("wake_to_drain_us", 99),
+            "wake_to_drain_p999_us": self.histogram.percentile("wake_to_drain_us", 99.9),
+            "max_wake_to_drain_us": self.histogram.max_wake_to_drain_us,
             "connects": self.connects,
             "disconnects": self.disconnects,
             "reloads": self.reloads,

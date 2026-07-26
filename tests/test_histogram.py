@@ -125,12 +125,23 @@ def test_add_reports_clamps_negative_gaps():
 
 def test_add_drain():
     hist = hg.Histogram()
-    hist.add_drain(events=40, latency_us=9000)
+    hist.add_drain(events=40, wake_to_drain_us=9000)
     assert hist.drains == 1
     assert hist.events_per_drain[hg.magnitude_bucket(40)] == 1
-    assert hist.drain_latency_us[hg.magnitude_bucket(9000)] == 1
+    assert hist.wake_to_drain_us[hg.magnitude_bucket(9000)] == 1
     assert hist.max_events_per_drain == 40
-    assert hist.max_drain_latency_us == 9000
+    assert hist.max_wake_to_drain_us == 9000
+
+
+def test_add_drain_without_a_wake_time_records_only_the_event_count():
+    """A drain not triggered by a poll wakeup has no meaningful delay, so it
+    must not pollute the stall histogram with a fabricated one."""
+    hist = hg.Histogram()
+    hist.add_drain(events=12)
+    assert hist.drains == 1
+    assert hist.events_per_drain[hg.magnitude_bucket(12)] == 1
+    assert sum(hist.wake_to_drain_us) == 0
+    assert hist.max_wake_to_drain_us == 0
 
 
 def test_note_syn_dropped():
@@ -228,6 +239,26 @@ def test_load_missing_file_returns_empty():
     assert hg.Histogram.load("/nonexistent/histogram.json").reports == 0
 
 
+def test_load_discards_a_histogram_from_an_older_version(tmp_path):
+    """Accumulators have changed meaning between versions; merging them would
+    be worse than starting over."""
+    path = tmp_path / "histogram.json"
+    stale = hg.Histogram()
+    stale.add_report(5, 5)
+    payload = stale.to_dict()
+    payload["version"] = hg.Histogram.VERSION - 1
+    path.write_text(json.dumps(payload))
+    assert hg.Histogram.load(str(path)).reports == 0
+
+
+def test_load_accepts_the_current_version(tmp_path):
+    path = tmp_path / "histogram.json"
+    hist = hg.Histogram()
+    hist.add_report(5, 5)
+    hist.save(str(path))
+    assert hg.Histogram.load(str(path)).reports == 1
+
+
 def test_load_corrupt_json_returns_empty(tmp_path):
     path = tmp_path / "histogram.json"
     path.write_text("{not json")
@@ -283,7 +314,7 @@ def test_merge_adds_counts_and_takes_extremes():
     assert first.max_abs_dy == 6000
     assert first.max_gap_us == 90000
     assert first.max_events_per_drain == 120
-    assert first.max_drain_latency_us == 40000
+    assert first.max_wake_to_drain_us == 40000
     assert first.started_realtime == 5.0
     assert first.updated_realtime == 30.0
     assert sum(first.dx) == 2

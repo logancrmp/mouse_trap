@@ -272,6 +272,18 @@ Closing removes the process from that client list entirely, so while a game is
 running the tool contributes exactly zero to the input hot path — the path
 where latency actually matters.
 
+### Detecting scheduling stalls
+
+The number that matters is **wake-to-drain**: from the kernel reporting the
+device readable to the drain completing. That interval is time the kernel spent
+holding events we had not yet collected, and it is what would eventually
+overrun the 42.7 ms buffer. It normally sits at roughly the batch window, since
+the window is deliberate delay we have budgeted for.
+
+Time *between* drains is not that figure and is not recorded as such: a drain
+only happens when the mouse produces data, so an idle mouse produces
+arbitrarily long gaps that say nothing about whether the process was starved.
+
 ### Coverage accounting
 
 Every second is attributed to exactly one of **active**, **paused**, or
@@ -479,7 +491,7 @@ silently ignored.
 #### `mouse_trap report`
 
 Long-run histograms — `|dx|`, `|dy|`, displacement, inter-report gaps, events
-per drain, drain latency — plus recommended thresholds for automatic
+per drain, wake-to-drain latency — plus recommended thresholds for automatic
 triggering. Optional; see [§8](#optional-automatic-triggering).
 
 `--json` for the recommendation alone, `--safety N` to change the margin over

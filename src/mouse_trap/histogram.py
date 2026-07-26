@@ -57,15 +57,15 @@ def gap_bucket(micros: int) -> int:
 class Histogram:
     """All learn-mode accumulators, plus the counters coverage depends on."""
 
-    FIELDS_MAG = ("dx", "dy", "displacement", "events_per_drain", "drain_latency_us")
-    VERSION = 1
+    FIELDS_MAG = ("dx", "dy", "displacement", "events_per_drain", "wake_to_drain_us")
+    VERSION = 2
 
     def __init__(self):
         self.dx = [0] * MAGNITUDE_BUCKETS
         self.dy = [0] * MAGNITUDE_BUCKETS
         self.displacement = [0] * MAGNITUDE_BUCKETS
         self.events_per_drain = [0] * MAGNITUDE_BUCKETS
-        self.drain_latency_us = [0] * MAGNITUDE_BUCKETS
+        self.wake_to_drain_us = [0] * MAGNITUDE_BUCKETS
         self.gap_us = [0] * GAP_BUCKETS
         self.reports = 0
         self.drains = 0
@@ -73,7 +73,7 @@ class Histogram:
         self.max_abs_dy = 0
         self.max_displacement = 0
         self.max_events_per_drain = 0
-        self.max_drain_latency_us = 0
+        self.max_wake_to_drain_us = 0
         self.max_gap_us = 0
         self.syn_dropped = 0
         self.started_realtime: float | None = None
@@ -139,12 +139,21 @@ class Histogram:
         self.max_displacement, self.max_gap_us = max_disp, max_gap
         return last_micros
 
-    def add_drain(self, events: int, latency_us: int) -> None:
+    def add_drain(self, events: int, wake_to_drain_us: int | None = None) -> None:
+        """Record one drain.
+
+        ``wake_to_drain_us`` is the delay from the kernel reporting the device
+        readable to the drain completing -- the number that detects scheduling
+        stalls.  It is None when a drain was not triggered by a poll wakeup, in
+        which case there is no meaningful delay to record.
+        """
         self.drains += 1
         self.events_per_drain[magnitude_bucket(events)] += 1
-        self.drain_latency_us[magnitude_bucket(latency_us)] += 1
         self.max_events_per_drain = max(self.max_events_per_drain, events)
-        self.max_drain_latency_us = max(self.max_drain_latency_us, latency_us)
+        if wake_to_drain_us is not None:
+            self.wake_to_drain_us[magnitude_bucket(wake_to_drain_us)] += 1
+            self.max_wake_to_drain_us = max(self.max_wake_to_drain_us,
+                                            wake_to_drain_us)
 
     def note_syn_dropped(self, count: int = 1) -> None:
         self.syn_dropped += count
@@ -158,7 +167,7 @@ class Histogram:
             "dy": list(self.dy),
             "displacement": list(self.displacement),
             "events_per_drain": list(self.events_per_drain),
-            "drain_latency_us": list(self.drain_latency_us),
+            "wake_to_drain_us": list(self.wake_to_drain_us),
             "gap_us": list(self.gap_us),
             "reports": self.reports,
             "drains": self.drains,
@@ -166,7 +175,7 @@ class Histogram:
             "max_abs_dy": self.max_abs_dy,
             "max_displacement": self.max_displacement,
             "max_events_per_drain": self.max_events_per_drain,
-            "max_drain_latency_us": self.max_drain_latency_us,
+            "max_wake_to_drain_us": self.max_wake_to_drain_us,
             "max_gap_us": self.max_gap_us,
             "syn_dropped": self.syn_dropped,
             "started_realtime": self.started_realtime,
@@ -182,13 +191,13 @@ class Histogram:
             ("dx", MAGNITUDE_BUCKETS), ("dy", MAGNITUDE_BUCKETS),
             ("displacement", MAGNITUDE_BUCKETS),
             ("events_per_drain", MAGNITUDE_BUCKETS),
-            ("drain_latency_us", MAGNITUDE_BUCKETS),
+            ("wake_to_drain_us", MAGNITUDE_BUCKETS),
             ("gap_us", GAP_BUCKETS),
         ):
             setattr(hist, name, _coerce_counts(data.get(name), size))
         for name in ("reports", "drains", "max_abs_dx", "max_abs_dy",
                      "max_displacement", "max_events_per_drain",
-                     "max_drain_latency_us", "max_gap_us", "syn_dropped"):
+                     "max_wake_to_drain_us", "max_gap_us", "syn_dropped"):
             setattr(hist, name, _coerce_int(data.get(name)))
         for name in ("started_realtime", "updated_realtime"):
             value = data.get(name)
@@ -210,8 +219,8 @@ class Histogram:
         self.max_displacement = max(self.max_displacement, other.max_displacement)
         self.max_events_per_drain = max(self.max_events_per_drain,
                                         other.max_events_per_drain)
-        self.max_drain_latency_us = max(self.max_drain_latency_us,
-                                        other.max_drain_latency_us)
+        self.max_wake_to_drain_us = max(self.max_wake_to_drain_us,
+                                        other.max_wake_to_drain_us)
         self.max_gap_us = max(self.max_gap_us, other.max_gap_us)
         starts = [t for t in (self.started_realtime, other.started_realtime)
                   if t is not None]
@@ -245,13 +254,19 @@ class Histogram:
 
     @classmethod
     def load(cls, path: str) -> "Histogram":
-        """Load, or return an empty histogram if absent/corrupt."""
+        """Load, or return an empty histogram if absent, corrupt or stale.
+
+        A file written by an older version is discarded rather than merged:
+        the accumulators have changed meaning between versions, and silently
+        mixing two different measurements into one distribution would be worse
+        than starting over.
+        """
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
         except (OSError, ValueError):
             return cls()
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or data.get("version") != cls.VERSION:
             return cls()
         return cls.from_dict(data)
 

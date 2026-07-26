@@ -67,7 +67,7 @@ def render(hist: Histogram, safety: float = 2.0) -> str:
     lines.append(f"max disp     : {hist.max_displacement}")
     lines.append(f"max gap      : {hist.max_gap_us} us")
     lines.append(f"max ev/drain : {hist.max_events_per_drain}")
-    lines.append(f"max drain lat: {hist.max_drain_latency_us} us")
+    lines.append(f"max wake->drain: {hist.max_wake_to_drain_us} us")
     lines.append("")
 
     for title, counts, labels in (
@@ -76,7 +76,7 @@ def render(hist: Histogram, safety: float = 2.0) -> str:
         ("displacement per report", hist.displacement, MAGNITUDE_LABELS),
         ("inter-report gap (us)", hist.gap_us, GAP_LABELS),
         ("events per drain", hist.events_per_drain, MAGNITUDE_LABELS),
-        ("drain-to-drain latency (us)", hist.drain_latency_us, MAGNITUDE_LABELS),
+        ("wake-to-drain latency (us)", hist.wake_to_drain_us, MAGNITUDE_LABELS),
     ):
         lines.extend(render_distribution(title, counts, labels))
         lines.append("")
@@ -84,7 +84,7 @@ def render(hist: Histogram, safety: float = 2.0) -> str:
     lines.append("percentiles  (each value is the upper bound of the bucket the")
     lines.append("              percentile falls in, so pNN can exceed the max above)")
     lines.append("-" * 60)
-    for name in ("dx", "dy", "displacement", "gap_us", "drain_latency_us"):
+    for name in ("dx", "dy", "displacement", "gap_us", "wake_to_drain_us"):
         p50 = hist.percentile(name, 50)
         p99 = hist.percentile(name, 99)
         p999 = hist.percentile(name, 99.9)

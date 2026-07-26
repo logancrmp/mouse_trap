@@ -161,8 +161,8 @@ class FakeTarget(control.ControlTarget):
                          "rejected_rate_limit": 0, "rotated": 0},
             "self": {"drains": 5, "max_events_per_drain": 9,
                      "kernel_buffer_events": 128, "batch_window_ms": 10.0,
-                     "syn_dropped": 0, "drain_latency_p50_us": 100,
-                     "drain_latency_p99_us": 900, "max_drain_latency_us": 1200,
+                     "syn_dropped": 0, "wake_to_drain_p50_us": 100,
+                     "wake_to_drain_p99_us": 900, "max_wake_to_drain_us": 1200,
                      "connects": 1, "disconnects": 0},
         }
 
