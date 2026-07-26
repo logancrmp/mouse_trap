@@ -67,20 +67,20 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
 
 - **Assumed:** a single constant, on the reasoning that a flat acceleration
   profile plus a fixed display scale makes the mapping linear.
-- **Now known to be more complicated.** Measurement with `mouse_trap layer2`
-  shows an adaptive profile in use: the same unaccelerated delta emerges as
-  0.30 at low speed and close to 2x at high speed. There is therefore **no
-  single evdev-units-to-pixels constant** -- the mapping is a function of
-  speed.
-- **Consequence for Layer 3:** the ratio test (cursor displacement against
-  the summed evdev deltas) cannot use one scalar. It needs either the
-  post-acceleration figures from Layer 2, which already carry the
-  transformation, or a calibration curve rather than a calibration constant.
-  Layer 2 makes the scalar largely unnecessary: comparing cursor displacement
-  against libinput's accelerated output is an apples-to-apples comparison,
-  where comparing it against raw evdev is not.
+- **Still the right shape, and now partly measured.** With a flat profile the
+  factor is constant, and `mouse_trap layer2` reads it directly: the
+  steady-state ratio of libinput's accelerated to unaccelerated output. One
+  measured machine holds at very close to 2.
+- **The caveat that matters:** libinput smooths pointer motion, so the first
+  few events of a movement ramp up from well below the true factor. Sample the
+  steady state, not the start of a burst -- reading the ramp as the factor
+  gives a number that is both wrong and misleading about the profile in use.
+- **How to finish resolving it:** multiply that factor by the display scale to
+  get evdev units to logical pixels, or sidestep it entirely -- Layer 2's
+  accelerated output is already in the compositor's units, so comparing cursor
+  displacement against *that* needs no constant at all.
 - **If wrong:** no effect on Layer 1 or Layer 2. The primary discriminator
-  (absurd delta present or absent) needs no unit conversion at all.
+  (absurd delta present or absent) needs no unit conversion.
 
 ## P6 — KWin QML `file://` XHR permitted
 

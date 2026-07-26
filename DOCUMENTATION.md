@@ -79,33 +79,37 @@ costs minutes and can save days.
 
 Two more worth knowing:
 
-**Pointer acceleration transforms the fault -- measure yours, don't assume.**
-What the kernel receives is not what lands on screen. Two profiles behave
-oppositely:
+**Pointer acceleration transforms the fault -- measure it, don't infer it.**
+What the kernel receives is not what lands on screen, and the difference is
+measurable with `sudo mouse_trap layer2`, which prints libinput's accelerated
+and unaccelerated values side by side.
 
-- **Flat** applies one constant multiplier. A corrupt delta passes through
-  roughly 1:1, undamped but also unamplified.
-- **Adaptive** scales with speed. Slow movement is scaled *down*, fast movement
-  *up*. A corrupt delta arrives looking like extremely fast motion, which is
-  precisely the regime where the curve multiplies hardest -- so acceleration
-  makes the jump bigger, not smaller.
+Two profiles behave differently:
 
-A measured example, from `mouse_trap layer2` on an adaptive profile: an
-unaccelerated delta of 1.0 emerged as 0.30 when barely moving and 1.66 when
-moving quickly, and 2.0 emerged as 3.88 -- a plateau near 2x. On that machine a
-corrupt report would land roughly twice as far as the device claimed.
+- **Flat** applies one constant multiplier. A corrupt delta is scaled by that
+  same constant, predictably.
+- **Adaptive** scales with speed, multiplying hardest exactly where a corrupt
+  delta sits, so it makes such a jump larger still.
 
-This also disposes of a tempting explanation for a fault that appears on one OS
-and not another: "the other OS has an acceleration curve that swallows it".
-Most desktops accelerate by default, so a difference in symptom severity across
-operating systems is more likely to come from something physical -- where the
-receiver is plugged in, which USB controller it shares -- than from damping.
+Read the *steady state*, not the first few events. libinput smooths pointer
+motion, so at the start of a movement the accelerated values ramp up from well
+below the true factor before settling. On one measured machine the ratio ran
+0.30, 0.88, 1.31, 1.66 and then held at 1.94-2.00: that is a constant factor of
+2 with a smoothing ramp in front of it, not a speed-dependent curve. Judging
+from the first samples alone would invert the conclusion.
 
-Do not take the configured profile on trust. Desktop settings encode it as an
-integer whose meaning is not obvious, and the observable behaviour is the
-authority: run `sudo mouse_trap layer2` and compare the accelerated and
-unaccelerated columns. A ratio that changes with speed is adaptive; a constant
-ratio is flat.
+A constant factor above 1 still matters: it means the screen sees a corrupt
+report multiplied. A factor of 2 commonly indicates resolution normalisation,
+where libinput scales a device reporting below its nominal baseline.
+
+Do not take the desktop's configured value on trust either -- it is an integer
+whose meaning is not self-evident. On KDE the authoritative answer is the
+compositor's own view of the device:
+
+```bash
+busctl --user introspect org.kde.KWin /org/kde/KWin/InputDevice/eventN \
+    org.kde.KWin.InputDevice | grep -i accel
+```
 
 **Where the receiver is plugged in matters.** A wireless receiver buried in a
 hub or a dock sits next to USB 3.0 signalling, which emits broadband noise in
