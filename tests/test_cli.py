@@ -781,10 +781,12 @@ def test_calibrate_marks_nothing_when_there_is_no_clean_read(streams, conf_file)
 # -- layer2 verification command --------------------------------------------
 
 class FakeMonitor:
-    def __init__(self, events=(), lines_seen=None, fail=False):
+    def __init__(self, events=(), lines_seen=None, fail=False,
+                 unparsed_samples=()):
         from mouse_trap.libinput import AccelEvent  # noqa: F401
         self._events = list(events)
         self.events = list(events)
+        self.unparsed_samples = list(unparsed_samples)
         self.lines_seen = (len(events) if lines_seen is None else lines_seen)
         self.started = False
         self.stopped = False
@@ -807,7 +809,9 @@ class FakeMonitor:
     def stats(self):
         return {"lines_seen": self.lines_seen,
                 "lines_parsed": len(self._events),
-                "lines_unparsed": self.lines_seen - len(self._events)}
+                "lines_unparsed": self.lines_seen - len(self._events),
+                "parse_rate": (len(self._events) / self.lines_seen
+                               if self.lines_seen else None)}
 
 
 def accel_events(specs):
@@ -862,16 +866,7 @@ def test_layer2_when_output_exists_but_nothing_parses(streams, conf_file):
                           err=streams.err, monitor=FakeMonitor([], lines_seen=40),
                           sleeper=lambda s: None)
     assert code == 1
-    assert "no line parsed as pointer motion" in streams.stderr
-    assert "--raw" in streams.stderr
-
-
-def test_layer2_raw_flag(streams, conf_file):
-    from mouse_trap import config as cm
-    monitor = FakeMonitor(accel_events([(1.0, 1.0, 2.0, 1.0, 2.0)]))
-    cli.cmd_layer2(layer2_args(raw=True), cm.load(conf_file), out=streams.out,
-                   err=streams.err, monitor=monitor, sleeper=lambda s: None)
-    assert "--raw" in streams.stdout
+    assert "None of 40 lines parsed as pointer motion" in streams.stderr
 
 
 def test_layer2_when_the_monitor_will_not_start(streams, conf_file):
@@ -917,3 +912,32 @@ def test_layer2_builds_a_real_monitor_when_none_is_injected(streams, tmp_path,
     assert code == 0
     assert built["device"] == "/dev/input/by-id/test-mouse"
     assert built["binary"] == "libinput"
+
+
+def test_layer2_fails_on_a_poor_parse_rate_and_shows_the_lines(streams, conf_file):
+    """The real-world failure: thousands of motion lines, one parsed. That is
+    a parser that does not match this libinput build, and it must say so
+    rather than declaring success."""
+    from mouse_trap import config as cm
+    monitor = FakeMonitor(
+        accel_events([(0.0, 0.30, 0.0, 1.0, 0.0)]),
+        lines_seen=2424,
+        unparsed_samples=[" event3   POINTER_MOTION   +0.007s\t  0.30/  0.00"])
+    code = cli.cmd_layer2(layer2_args(), cm.load(conf_file), out=streams.out,
+                          err=streams.err, monitor=monitor,
+                          sleeper=lambda s: None)
+    assert code == 1
+    assert "Only 1 of 2424 lines parsed" in streams.stderr
+    assert "nearly all of them should have" in streams.stderr
+    assert "POINTER_MOTION" in streams.stdout      # the sample is shown
+    assert "Layer 2 works on this machine" not in streams.stdout
+
+
+def test_layer2_raw_shows_unparsed_lines_even_when_healthy(streams, conf_file):
+    from mouse_trap import config as cm
+    monitor = FakeMonitor(accel_events([(1.0, 1.0, 2.0, 1.0, 2.0)]),
+                          lines_seen=1,
+                          unparsed_samples=["-event2  DEVICE_ADDED  Mouse"])
+    cli.cmd_layer2(layer2_args(raw=True), cm.load(conf_file), out=streams.out,
+                   err=streams.err, monitor=monitor, sleeper=lambda s: None)
+    assert "DEVICE_ADDED" in streams.stdout

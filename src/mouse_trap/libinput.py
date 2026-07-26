@@ -28,12 +28,17 @@ from dataclasses import dataclass
 
 #: ` event3  POINTER_MOTION  +1.234s   0.36/  0.00 ( +1.00/ +0.00 unaccelerated)`
 #:
-#: Tolerant on purpose: the column widths, the trailing "unaccelerated" word
-#: and the presence of a seat/device prefix have all varied across libinput
-#: releases, and a parser that breaks on a cosmetic change would silently cost
-#: a whole layer.  `mouse_trap layer2` verifies it against the local build.
+#: Anchored on POINTER_MOTION and searched, not matched from the start of the
+#: line: everything to its left is presentation.  The device column has
+#: varied -- present on every line, present only when it changes, absent
+#: entirely under ``--device`` -- and anchoring on it cost the whole layer
+#: once already, silently.  Nothing here uses it, so nothing here requires it.
+#:
+#: The column widths, the trailing "unaccelerated" word and the sign prefixes
+#: have all shifted across releases too, hence the tolerance.
+#: ``mouse_trap layer2`` verifies this against the locally installed build
+#: rather than trusting it.
 MOTION_RE = re.compile(
-    r"^\s*(?P<device>\S+)\s+"
     r"POINTER_MOTION(?![_A-Z])\s+"
     r"(?P<offset>[-+]?\d+\.\d+)s\s+"
     r"(?P<dx>[-+]?[\d.]+)\s*/\s*(?P<dy>[-+]?[\d.]+)"
@@ -68,7 +73,7 @@ class AccelEvent:
 
 def parse_motion_line(line: str) -> AccelEvent | None:
     """Parse one ``debug-events`` line, or None if it is not pointer motion."""
-    match = MOTION_RE.match(line)
+    match = MOTION_RE.search(line)
     if match is None:
         return None
     try:
@@ -126,6 +131,9 @@ class LibinputMonitor:
         self.lines_seen = 0
         self.lines_parsed = 0
         self.lines_unparsed = 0
+        #: a few lines the parser did not understand, kept verbatim so a
+        #: format change can be diagnosed instead of guessed at
+        self.unparsed_samples: list[str] = []
         self.restarts = 0
         self.last_error: str | None = None
         #: (libinput offset, our realtime) at the most recent drain, used to
@@ -215,9 +223,12 @@ class LibinputMonitor:
         last_offset = None
         for raw in lines:
             self.lines_seen += 1
-            event = parse_motion_line(raw.decode("utf-8", "replace"))
+            text = raw.decode("utf-8", "replace")
+            event = parse_motion_line(text)
             if event is None:
                 self.lines_unparsed += 1
+                if len(self.unparsed_samples) < 20 and text.strip():
+                    self.unparsed_samples.append(text.rstrip())
                 continue
             self.lines_parsed += 1
             self.events.append((now, event))
@@ -265,6 +276,8 @@ class LibinputMonitor:
             "lines_seen": self.lines_seen,
             "lines_parsed": self.lines_parsed,
             "lines_unparsed": self.lines_unparsed,
+            "parse_rate": (self.lines_parsed / self.lines_seen
+                           if self.lines_seen else None),
             "restarts": self.restarts,
             "last_error": self.last_error,
         }

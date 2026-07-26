@@ -334,8 +334,9 @@ def test_stats_shape(monkeypatch):
     assert stats["running"] is True
     assert stats["held_events"] == 1
     assert set(stats) == {"running", "held_events", "lines_seen",
-                          "lines_parsed", "lines_unparsed", "restarts",
-                          "last_error"}
+                          "lines_parsed", "lines_unparsed", "parse_rate",
+                          "restarts", "last_error"}
+    assert stats["parse_rate"] == 1.0
 
 
 def test_monitor_logs_start_and_stop(monkeypatch):
@@ -387,3 +388,57 @@ def test_drain_stops_when_the_pipe_returns_eof(monkeypatch):
     """A closed pipe (empty read) ends the drain rather than spinning."""
     mon = started([(MODERN + "\n").encode(), b""], monkeypatch)
     assert mon.drain() == 1
+
+
+def test_unparsed_lines_are_kept_for_diagnosis(monkeypatch):
+    """A format the parser does not understand must be reportable verbatim,
+    not merely counted."""
+    junk = "\n".join(f" event3   SOMETHING_ELSE +{i}.0s  x" for i in range(30))
+    mon = started([(junk + "\n").encode()], monkeypatch)
+    mon.drain()
+    assert mon.lines_unparsed == 30
+    assert len(mon.unparsed_samples) == 20        # capped
+    assert mon.unparsed_samples[0].startswith(" event3   SOMETHING_ELSE")
+
+
+def test_blank_lines_are_not_kept_as_samples(monkeypatch):
+    mon = started([b"\n\n\n"], monkeypatch)
+    mon.drain()
+    assert mon.unparsed_samples == []
+
+
+def test_parse_rate_is_none_before_any_output():
+    assert monitor().stats()["parse_rate"] is None
+
+
+# -- device-column variations ----------------------------------------------
+#
+# The parser must not depend on what sits to the left of POINTER_MOTION. It
+# did once, and the result was 1 line parsed out of 2424 while reporting
+# success.
+
+BLANK_DEVICE = "         POINTER_MOTION   +0.007s\t  0.31/  0.00 ( +1.00/ +0.00)"
+NO_DEVICE = "POINTER_MOTION   +0.007s\t  0.31/  0.00 ( +1.00/ +0.00)"
+SEAT_PREFIX = (" event4   seat0 default   POINTER_MOTION   +0.007s\t"
+               "  0.31/  0.00 ( +1.00/ +0.00)")
+
+
+@pytest.mark.parametrize("line", [BLANK_DEVICE, NO_DEVICE, SEAT_PREFIX])
+def test_parses_regardless_of_the_device_column(line):
+    event = li.parse_motion_line(line)
+    assert event is not None, "the device column must not be required"
+    assert (event.dx, event.dy) == (0.31, 0.0)
+    assert event.offset == 0.007
+
+
+def test_a_stream_with_the_device_named_only_once_parses_completely():
+    """The exact shape that produced 1-in-2424."""
+    lines = [MODERN] + [BLANK_DEVICE] * 20
+    parsed = [li.parse_motion_line(line) for line in lines]
+    assert all(p is not None for p in parsed)
+    assert len(parsed) == 21
+
+
+def test_search_does_not_make_absolute_motion_match():
+    assert li.parse_motion_line(
+        " event3  POINTER_MOTION_ABSOLUTE  +1.0s\t 1.0/2.0 (0.0/0.0)") is None

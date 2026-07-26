@@ -111,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     layer2.add_argument("--seconds", type=float, default=3.0,
                         help="how long to sample (default: %(default)s)")
     layer2.add_argument("--raw", action="store_true",
-                        help="also print the raw lines, to debug the parser")
+                        help="also print lines the parser did not understand")
 
     report = sub.add_parser("report", help="render the learn-mode histogram")
     report.add_argument("--safety", type=float, default=2.0,
@@ -422,17 +422,37 @@ def cmd_layer2(args, cfg, out=sys.stdout, err=sys.stderr,
     print(f"  parsed as motion: {stats['lines_parsed']}", file=out)
     print(f"  not motion      : {stats['lines_unparsed']}", file=out)
 
-    if not events:
+    samples = getattr(monitor, "unparsed_samples", [])
+
+    def show_samples():
+        if not samples:
+            return
+        print("", file=out)
+        print("  lines the parser did not understand:", file=out)
+        for line in samples[:10]:
+            print(f"    {line!r}", file=out)
+
+    # A healthy sample is almost entirely motion: DEVICE_ADDED and friends are
+    # a handful of lines at startup.  Anything else means the parser does not
+    # match this libinput build, which is exactly what this command is for.
+    rate = stats["parse_rate"] or 0.0
+    if not events or rate < 0.5:
         print("", file=out)
         if stats["lines_seen"] == 0:
             print("  No output at all. Either the mouse was not moved, or "
                   "libinput could not open the device (it needs root).",
                   file=err)
+        elif not events:
+            print(f"  None of {stats['lines_seen']} lines parsed as pointer "
+                  f"motion.", file=err)
         else:
-            print("  libinput produced output but no line parsed as pointer "
-                  "motion. Re-run with --raw and note a few sample lines: "
-                  "the output format varies between libinput releases.",
+            print(f"  Only {stats['lines_parsed']} of {stats['lines_seen']} "
+                  f"lines parsed as pointer motion ({rate * 100:.1f}%). If you "
+                  f"were moving the mouse, nearly all of them should have.",
                   file=err)
+        print("  The output format varies between libinput releases; the "
+              "samples below\n  show what this build emits.", file=err)
+        show_samples()
         return 1
 
     print("", file=out)
@@ -446,9 +466,7 @@ def cmd_layer2(args, cfg, out=sys.stdout, err=sys.stderr,
         print(f"    {ev.offset:>9.3f}s {ev.dx:>9.2f} {ev.dy:>9.2f} "
               f"{ux:>11} {uy:>11}", file=out)
     if args.raw:
-        print("", file=out)
-        print("  (--raw) the parser matched these; if any look wrong, that is "
-              "the bug", file=out)
+        show_samples()
 
     unaccel = sum(1 for _s, e in events if e.ux is not None)
     print("", file=out)
