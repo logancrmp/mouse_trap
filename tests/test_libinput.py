@@ -442,3 +442,66 @@ def test_a_stream_with_the_device_named_only_once_parses_completely():
 def test_search_does_not_make_absolute_motion_match():
     assert li.parse_motion_line(
         " event3  POINTER_MOTION_ABSOLUTE  +1.0s\t 1.0/2.0 (0.0/0.0)") is None
+
+
+# -- real output, captured from libinput 1.31.3 -----------------------------
+#
+# Verbatim lines from a machine where the parser failed. libinput 1.31 prints
+# a monotonic event counter between the event name and the timestamp, which no
+# earlier format had. Keeping the real text here means a future format change
+# is caught by a test rather than by a user noticing the numbers look wrong.
+
+REAL_1_31 = [
+    " event3   POINTER_MOTION            2  +0.007s\t  0.88/  0.00 ( +1.00/ +0.00)",
+    " event3   POINTER_MOTION            3  +0.016s\t  1.00/  0.00 ( +1.00/ +0.00)",
+    " event3   POINTER_MOTION            4  +0.021s\t  1.00/  0.00 ( +1.00/ +0.00)",
+    " event3   POINTER_MOTION            6  +0.029s\t  0.00/  1.02 ( +0.00/ +1.00)",
+    " event3   POINTER_MOTION           10  +0.045s\t  1.00/  0.00 ( +1.00/ +0.00)",
+    " event3   POINTER_MOTION          100  +1.045s\t -28.40/-17.25 (-29.00/-18.00)",
+]
+
+REAL_DEVICE_ADDED = (
+    "-event3   DEVICE_ADDED                 Logitech G502                     "
+    "seat0 default group1  cap:kp left scroll-nat scroll-button")
+
+
+@pytest.mark.parametrize("line", REAL_1_31)
+def test_parses_libinput_1_31_with_its_event_counter(line):
+    assert li.parse_motion_line(line) is not None
+
+
+def test_the_event_counter_is_not_mistaken_for_a_delta():
+    """The counter sits where nothing else ever did; reading it as data would
+    be worse than failing to parse."""
+    event = li.parse_motion_line(REAL_1_31[0])
+    assert event.offset == 0.007
+    assert (event.dx, event.dy) == (0.88, 0.0)
+    assert (event.ux, event.uy) == (1.0, 0.0)
+
+
+def test_a_three_digit_counter_and_negative_deltas():
+    event = li.parse_motion_line(REAL_1_31[-1])
+    assert event.offset == 1.045
+    assert (event.dx, event.dy) == (-28.40, -17.25)
+    assert (event.ux, event.uy) == (-29.0, -18.0)
+
+
+def test_the_real_device_added_line_is_still_ignored():
+    assert li.parse_motion_line(REAL_DEVICE_ADDED) is None
+
+
+def test_a_real_stream_parses_essentially_completely(monkeypatch):
+    """End to end against the shape that produced 1-in-2593."""
+    stream = "\n".join([REAL_DEVICE_ADDED] + REAL_1_31 * 20) + "\n"
+    mon = started([stream.encode()], monkeypatch)
+    mon.drain()
+    assert mon.lines_parsed == 120
+    assert mon.lines_unparsed == 1          # only DEVICE_ADDED
+    assert mon.stats()["parse_rate"] > 0.99
+
+
+def test_key_events_from_a_mouse_are_never_retained():
+    """A gaming mouse reports cap:kp -- keyboard *and* pointer -- so its own
+    stream can carry key events. They must be ignored, not stored."""
+    line = " event3   KEYBOARD_KEY              5  +0.011s\tBTN_SIDE (275) pressed"
+    assert li.parse_motion_line(line) is None

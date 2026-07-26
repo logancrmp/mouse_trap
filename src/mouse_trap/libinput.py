@@ -26,20 +26,21 @@ import subprocess
 from collections import deque
 from dataclasses import dataclass
 
-#: ` event3  POINTER_MOTION  +1.234s   0.36/  0.00 ( +1.00/ +0.00 unaccelerated)`
+#: ` event3   POINTER_MOTION   2  +0.007s\t  0.88/  0.00 ( +1.00/ +0.00)`
 #:
-#: Anchored on POINTER_MOTION and searched, not matched from the start of the
-#: line: everything to its left is presentation.  The device column has
-#: varied -- present on every line, present only when it changes, absent
-#: entirely under ``--device`` -- and anchoring on it cost the whole layer
-#: once already, silently.  Nothing here uses it, so nothing here requires it.
+#: Anchored on the *data*, not the layout.  Between the event name and the
+#: numbers, libinput has variously printed a device column, nothing at all,
+#: and (1.31+) a monotonic event counter; each of those broke a parser that
+#: assumed a fixed column order, and each break was silent.  So the pattern
+#: locates only the two things that cannot move: a timestamp, which is the
+#: sole ``<float>s`` token before the deltas, and the ``dx/dy`` pair that
+#: follows it.  Everything in between is skipped without being described.
 #:
-#: The column widths, the trailing "unaccelerated" word and the sign prefixes
-#: have all shifted across releases too, hence the tolerance.
-#: ``mouse_trap layer2`` verifies this against the locally installed build
-#: rather than trusting it.
+#: ``mouse_trap layer2`` verifies this against the locally installed build,
+#: and reports the lines it could not read, rather than trusting any of it.
 MOTION_RE = re.compile(
-    r"POINTER_MOTION(?![_A-Z])\s+"
+    r"POINTER_MOTION(?![_A-Z])"
+    r"[^/]*?"                                        # intervening columns
     r"(?P<offset>[-+]?\d+\.\d+)s\s+"
     r"(?P<dx>[-+]?[\d.]+)\s*/\s*(?P<dy>[-+]?[\d.]+)"
     r"(?:\s*\(\s*(?P<ux>[-+]?[\d.]+)\s*/\s*(?P<uy>[-+]?[\d.]+))?"
