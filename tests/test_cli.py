@@ -1,4 +1,4 @@
-"""CLI dispatch (design §8).  No subprocesses: every command is a function."""
+"""CLI dispatch (DOCUMENTATION.md §7).  No subprocesses: every command is a function."""
 
 from __future__ import annotations
 

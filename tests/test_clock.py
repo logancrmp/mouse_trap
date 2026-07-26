@@ -1,4 +1,4 @@
-"""The injectable clock (design §10.1)."""
+"""The injectable clock (DOCUMENTATION.md §15)."""
 
 from __future__ import annotations
 

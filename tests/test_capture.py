@@ -1,4 +1,4 @@
-"""Capture serialization, gating and rotation (design §6.6, §10.2)."""
+"""Capture serialization, gating and rotation (DOCUMENTATION.md §10, §15)."""
 
 from __future__ import annotations
 

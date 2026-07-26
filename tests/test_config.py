@@ -1,4 +1,4 @@
-"""Config parsing, defaults, clamping (design §10.2)."""
+"""Config parsing, defaults, clamping (DOCUMENTATION.md §15)."""
 
 from __future__ import annotations
 

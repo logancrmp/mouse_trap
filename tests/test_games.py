@@ -1,4 +1,4 @@
-"""Game classification against a fake /proc tree (design §6.10, §10.1)."""
+"""Game classification against a fake /proc tree (DOCUMENTATION.md §4, §15)."""
 
 from __future__ import annotations
 

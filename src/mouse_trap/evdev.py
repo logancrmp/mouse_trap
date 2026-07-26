@@ -1,13 +1,13 @@
 """evdev access: the EventSource seam, stride-6 decoding and SYN_DROPPED
-resync (design §6.1, §6.3, §6.4, §6.9).
+resync (DOCUMENTATION.md §4).
 
 Two rules govern this module:
 
 * **Read-only, never EVIOCGRAB** (D1).  The device is opened O_RDONLY and
   nothing here can affect the pointer.
-* **No per-event Python loop in the hot path** (§4).  Steady state uses
-  ``array('i')`` slices, which run in C; full decoding happens only when a
-  capture is produced.
+* **No per-event Python loop in the hot path** (DOCUMENTATION.md §12).
+  Steady state uses ``array('i')`` slices, which run in C; full decoding
+  happens only when a capture is produced.
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ class ResyncResult:
 
 
 def resync(arr: array, pending: bool = False) -> ResyncResult:
-    """Apply SYN_DROPPED policy (§6.3).
+    """Apply SYN_DROPPED policy (DOCUMENTATION.md §4).
 
     A SYN_DROPPED means the kernel overwrote events: discard everything up to
     and including the next SYN_REPORT.  ``pending`` carries an unterminated
@@ -203,7 +203,7 @@ class Report:
 
     @property
     def displacement(self) -> int:
-        """Integer approximation of sqrt(dx^2 + dy^2) (§6.7)."""
+        """Integer approximation of sqrt(dx^2 + dy^2) (DOCUMENTATION.md §8)."""
         return isqrt_displacement(self.dx, self.dy)
 
 
@@ -236,7 +236,7 @@ def extract_reports(arr: array, dx: int = 0, dy: int = 0
 
 
 class AdaptiveWindow:
-    """Adaptive batch window (§6.4).
+    """Adaptive batch window (DOCUMENTATION.md §4).
 
     Shrink fast (halve above 60% fill) to protect the margin, grow slowly
     (x1.25 below 20% fill) to avoid oscillation.  Between the two bands the
@@ -446,7 +446,7 @@ def drain(source: EventSource, buffer_size: int = 1 << 16,
 # the mouse moves, and read.  A clean read of N events proves the buffer holds
 # at least N.  Take the largest such N, confirm with at least one trial that
 # did overrun, and the capacity is the next power of two -- because
-# evdev_compute_buffer_size() rounds up to one (§6.2).
+# evdev_compute_buffer_size() rounds up to one (DOCUMENTATION.md §4).
 # --------------------------------------------------------------------------
 
 #: Probe durations in seconds.  At 1000 Hz a mouse in motion emits ~3 events
@@ -539,7 +539,7 @@ def analyze_calibration(trials, configured: int) -> dict:
 
 
 # --------------------------------------------------------------------------
-# mlockall (§6.5) -- best effort, never fatal
+# mlockall (DOCUMENTATION.md §4) -- best effort, never fatal
 # --------------------------------------------------------------------------
 
 MCL_CURRENT = 1

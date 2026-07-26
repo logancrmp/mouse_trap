@@ -1,4 +1,4 @@
-"""Property-based tests (design §10.5).
+"""Property-based tests (DOCUMENTATION.md §15).
 
 ``hypothesis`` is a dev-venv-only dependency and must never reach the daemon's
 runtime path, so these skip cleanly when it is absent -- the hand-written

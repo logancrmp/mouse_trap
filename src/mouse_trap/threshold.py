@@ -1,4 +1,4 @@
-"""Watch-mode trigger evaluation (design §7 [threshold], D8).
+"""Watch-mode trigger evaluation (DOCUMENTATION.md §8 [threshold], D8).
 
 Inert in learn mode and inert while ``enabled = false``: no threshold fires
 until the learn-mode data has produced one (P3).  Two independent tests:
@@ -66,7 +66,9 @@ class ThresholdEvaluator:
         self._window_sum = 0
 
     def gap_micros(self, report: Report) -> int | None:
-        """Inter-report gap -- the RF fingerprint (§6.6).  None for the first
+        """Inter-report gap -- the RF fingerprint (DOCUMENTATION.md §3).
+
+        None for the first
         report seen (there is nothing to measure against)."""
         if self.last_report_micros is None:
             return None

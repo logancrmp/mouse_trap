@@ -1,4 +1,4 @@
-"""Ring buffer: append, wrap, snapshots, capacity edges (design §10.2)."""
+"""Ring buffer: append, wrap, snapshots, capacity edges (DOCUMENTATION.md §15)."""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def test_snapshot_since_handles_wide_seconds():
 
 def test_randomized_append_snapshot_never_loses_order():
     """Property: whatever the append pattern, the ring holds the newest N in
-    order and never exceeds capacity (design §10.5, fixed seed)."""
+    order and never exceeds capacity (DOCUMENTATION.md §15, fixed seed)."""
     rng = random.Random(20260725)
     for _ in range(200):
         capacity = 1 << rng.randint(1, 6)

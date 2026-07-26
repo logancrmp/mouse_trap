@@ -1,7 +1,7 @@
 """Shared test fixtures and synthetic evdev stream builders.
 
 No test in this suite touches real hardware, real time, real privilege or a
-real socket path outside a tmpdir (design §10).
+real socket path outside a tmpdir (DOCUMENTATION.md §15).
 """
 
 from __future__ import annotations

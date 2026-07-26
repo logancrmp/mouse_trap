@@ -1,4 +1,4 @@
-"""Control socket: server, protocol and client (design §6.11, D11).
+"""Control socket: server, protocol and client (DOCUMENTATION.md §9, D11).
 
 The daemon runs as root; the Pause-key client runs as the desktop user.  The
 socket is the whole of that privilege boundary, so it is deliberately tiny:
@@ -266,7 +266,7 @@ class ControlServer:
 
 class ControlClient:
     """Client side.  Deliberately dependency-free and short-lived: this sits
-    on the Pause key, so startup cost is the feature (§8)."""
+    on the Pause key, so startup cost is the feature (DOCUMENTATION.md §7)."""
 
     def __init__(self, path: str, timeout: float = 2.0):
         self.path = path

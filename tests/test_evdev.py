@@ -198,7 +198,7 @@ def test_resync_empty_input():
     assert len(result.kept) == 0 and result.pending is False
 
 
-# -- adaptive window (§6.4) -------------------------------------------------
+# -- adaptive window -----------------------------------------------------
 
 def make_window(**kwargs):
     params = dict(window_ms=10.0, min_ms=1.0, max_ms=20.0, capacity=128,

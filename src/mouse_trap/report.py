@@ -1,4 +1,4 @@
-"""`mouse_trap report` rendering (design §6.7, §8).
+"""`mouse_trap report` rendering (DOCUMENTATION.md §8, §7).
 
 Renders the learn-mode histograms and, from them, the recommended watch-mode
 thresholds (P3).  The distribution shape matters as much as the numbers: a
@@ -135,7 +135,7 @@ def _p(value) -> str:
 # ==========================================================================
 
 #: A hard flick on a G502 legitimately emits 100-200 units in one 1 ms report
-#: (design §9.3).  Anything below this floor is not evidence of a jump no
+#: (DOCUMENTATION.md §6).  Anything below this floor is not evidence of a jump no
 #: matter how much it stands out from its neighbours.
 JUMP_FLOOR = 300
 

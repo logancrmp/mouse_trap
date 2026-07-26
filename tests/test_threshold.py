@@ -1,4 +1,4 @@
-"""Watch-mode threshold evaluation (design §7, D8)."""
+"""Watch-mode threshold evaluation (DOCUMENTATION.md §8, D8)."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def test_gap_micros_clamps_a_backwards_clock():
 
 
 def test_trigger_records_the_preceding_gap():
-    """The inter-report gap is the RF fingerprint (§6.6)."""
+    """The inter-report gap is the RF fingerprint (DOCUMENTATION.md §10)."""
     evaluator = make()
     evaluator.observe(Report(0, 1, 1))
     trigger = evaluator.observe(Report(40_000, 9000, 9000))

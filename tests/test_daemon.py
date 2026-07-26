@@ -1,4 +1,4 @@
-"""Daemon state machine: drain path, gating, captures, coverage (design §6)."""
+"""Daemon state machine: drain path, gating, captures, coverage (DOCUMENTATION.md §4)."""
 
 from __future__ import annotations
 
@@ -411,7 +411,7 @@ def test_auto_trigger_fires_on_a_huge_delta(watch_cfg):
 
 
 def test_auto_trigger_records_the_preceding_gap(watch_cfg):
-    """A dropout shows as a long gap immediately before the spike (§6.6)."""
+    """A dropout shows as a long gap immediately before the spike (DOCUMENTATION.md §10)."""
     harness = Harness(watch_cfg)
     harness.open_device()
     harness.feed(motion(1, 1, 0) + motion(-9000, -9000, 40_000))
@@ -443,7 +443,7 @@ def test_captures_use_the_configured_pre_window(harness, cfg):
     assert len(events) == 6      # only the recent reports
 
 
-# -- coverage accounting (§6.8) --------------------------------------------
+# -- coverage accounting -------------------------------------------------
 
 def test_coverage_accounts_for_every_second(cfg):
     harness = Harness(cfg, present=False, scans=[ScanResult(), game_scan(),
@@ -781,7 +781,7 @@ def test_step_services_control_when_only_control_is_ready(harness):
 
 
 def test_step_services_control_again_around_the_batch_window(harness):
-    """The batch window must not delay a control request by 10 ms (§6.11)."""
+    """The batch window must not delay a control request by 10 ms (DOCUMENTATION.md §9)."""
     control = SpyControl()
     harness.daemon.control = control
     harness.open_device()

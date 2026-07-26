@@ -1,4 +1,4 @@
-"""Configuration parsing, defaults and clamping (design §7).
+"""Configuration parsing, defaults and clamping (DOCUMENTATION.md §8).
 
 Contract: the daemon must run correctly with ``/etc/mouse_trap.conf`` entirely
 absent.  Every value has a default here; a malformed value is reported as a

@@ -1,4 +1,4 @@
-"""Control protocol, server and client (design §6.11, §10.2)."""
+"""Control protocol, server and client (DOCUMENTATION.md §9, §15)."""
 
 from __future__ import annotations
 

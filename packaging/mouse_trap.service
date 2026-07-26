@@ -1,6 +1,6 @@
 [Unit]
 Description=mouse_trap - read-only evdev jump diagnostic
-Documentation=file:/usr/local/share/mouse_trap/DESIGN.md
+Documentation=file:/usr/local/share/mouse_trap/DOCUMENTATION.md
 After=multi-user.target
 
 [Service]

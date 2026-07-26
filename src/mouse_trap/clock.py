@@ -1,4 +1,4 @@
-"""Injectable time source (design §10.1).
+"""Injectable time source (DOCUMENTATION.md §15).
 
 Every module that needs the time takes a Clock.  Nothing calls ``time.*``
 directly, so debounce, rate limiting, scan intervals and the adaptive window
@@ -12,7 +12,7 @@ import time
 
 class Clock:
     """Real time.  ``monotonic`` for durations, ``realtime`` for correlation
-    with ``journalctl`` (evdev timestamps are CLOCK_REALTIME -- design §6.1)."""
+    with ``journalctl`` (evdev timestamps are CLOCK_REALTIME -- DOCUMENTATION.md §4)."""
 
     def monotonic(self) -> float:
         return time.monotonic()

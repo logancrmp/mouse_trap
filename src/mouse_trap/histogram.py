@@ -1,4 +1,4 @@
-"""Learn-mode histograms and percentile estimation (design §6.7, §6.8).
+"""Learn-mode histograms and percentile estimation (DOCUMENTATION.md §8, §4).
 
 Fixed-size integer histograms only: bounded memory, mergeable across restarts,
 and the shape of the distribution is itself the diagnostic (D8).  A bimodal
@@ -16,7 +16,7 @@ import tempfile
 MAGNITUDE_BUCKETS = 18
 MAGNITUDE_LABELS = ["0"] + [str(1 << i) for i in range(16)] + [">=65536"]
 
-#: inter-report gap buckets in microseconds (§6.7)
+#: inter-report gap buckets in microseconds (DOCUMENTATION.md §8)
 GAP_EDGES = [0, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000]
 GAP_LABELS = [
     "0-124", "125-249", "250-499", "500-999", "1000-1999", "2000-3999",
@@ -196,7 +196,7 @@ class Histogram:
         return hist
 
     def merge(self, other: "Histogram") -> "Histogram":
-        """Add ``other`` into self (restart continuity, §6.7)."""
+        """Add ``other`` into self (restart continuity, DOCUMENTATION.md §8)."""
         for name in self.FIELDS_MAG:
             mine = getattr(self, name)
             theirs = getattr(other, name)

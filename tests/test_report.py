@@ -1,4 +1,4 @@
-"""Report rendering (design §6.7, §8)."""
+"""Report rendering (DOCUMENTATION.md §8, §7)."""
 
 from __future__ import annotations
 

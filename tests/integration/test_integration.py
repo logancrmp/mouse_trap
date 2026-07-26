@@ -1,4 +1,4 @@
-"""Integration tests (design §10.4).
+"""Integration tests (DOCUMENTATION.md §15).
 
 These use real kernel objects: a virtual mouse via ``uinput`` and a real bound
 control socket.  They are marked ``integration`` and skip themselves when the
@@ -253,7 +253,7 @@ def test_control_socket_round_trip_on_a_real_path(tmp_path):
 
 def test_trigger_latency_is_low_enough_for_a_keybind(tmp_path):
     """`mouse_trap trigger` sits on the Pause key: it must feel instant even
-    counting interpreter startup (§8)."""
+    counting interpreter startup (DOCUMENTATION.md §7)."""
     root = os.path.join(os.path.dirname(__file__), "..", "..")
     env = dict(os.environ, PYTHONPATH=os.path.join(root, "src"))
     conf = tmp_path / "conf"

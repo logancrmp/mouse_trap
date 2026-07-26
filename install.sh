@@ -62,9 +62,9 @@ install_package() {
     find "$LIBDIR/mouse_trap" -type f -exec chmod 0644 {} +
     find "$LIBDIR" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
     install -m 0755 "$SRC_DIR/packaging/mouse_trap" "$BIN"
-    install -m 0644 "$SRC_DIR/DESIGN.md" "$DOCDIR/DESIGN.md"
-    [[ -f "$SRC_DIR/PLACEHOLDERS.md" ]] && install -m 0644 "$SRC_DIR/PLACEHOLDERS.md" "$DOCDIR/"
-    [[ -f "$SRC_DIR/README.md" ]] && install -m 0644 "$SRC_DIR/README.md" "$DOCDIR/"
+    for doc in README.md DOCUMENTATION.md PLACEHOLDERS.md; do
+        [[ -f "$SRC_DIR/$doc" ]] && install -m 0644 "$SRC_DIR/$doc" "$DOCDIR/"
+    done
     return 0
 }
 

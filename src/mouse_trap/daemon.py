@@ -1,4 +1,4 @@
-"""The daemon: two states, one thread, one poll loop (design §6).
+"""The daemon: two states, one thread, one poll loop (DOCUMENTATION.md §4).
 
 ACTIVE   evdev fd open; blocking poll on [evdev, control]; a deliberate
          ~10 ms batch window after wake; drain; ring; histogram/threshold.
@@ -7,9 +7,9 @@ PAUSED   evdev fd **closed** (D10 -- an open-but-idle evdev fd still costs the
          state exists precisely to keep us out of the gaming hot path);
          poll on [control] with the scan interval as the timeout.
 
-Everything time-, device-, process- and socket-shaped is injected (§10.1), so
-the whole state machine runs under test with no hardware, no root and no real
-sleeping.
+Everything time-, device-, process- and socket-shaped is injected
+(DOCUMENTATION.md §15), so the whole state machine runs under test with no
+hardware, no root and no real sleeping.
 """
 
 from __future__ import annotations
@@ -143,13 +143,13 @@ class Daemon(ControlTarget):
             config.threshold.window_ms, config.threshold.window_displacement)
 
     def lock_memory(self) -> tuple[bool, str]:
-        """mlockall (§6.5).  Failure is a warning, never fatal."""
+        """mlockall (DOCUMENTATION.md §4).  Failure is a warning, never fatal."""
         self.mlock_ok, self.mlock_message = ev.try_mlockall()
         if not self.mlock_ok:
             self.log.warning("mouse_trap: %s", self.mlock_message)
         return self.mlock_ok, self.mlock_message
 
-    # -- coverage accounting (§6.8) ----------------------------------------
+    # -- coverage accounting ---------------------------------------------
 
     def _category(self) -> str:
         if self.state == STATE_PAUSED:
@@ -179,7 +179,7 @@ class Daemon(ControlTarget):
             return 0.0
         return self.active_seconds / total
 
-    # -- device lifecycle (§6.9) -------------------------------------------
+    # -- device lifecycle ------------------------------------------------
 
     def _try_open_device(self, now: float) -> bool:
         if self.source.is_open:
@@ -203,7 +203,9 @@ class Daemon(ControlTarget):
         return True
 
     def _handle_device_gone(self, exc: Exception) -> None:
-        """Close, log, back off, never exit (§6.9).  Connect/disconnect events
+        """Close, log, back off, never exit (DOCUMENTATION.md §4).
+
+        Connect/disconnect events
         are themselves data under the RF hypothesis."""
         now = self.clock.monotonic()
         self._account(now)
@@ -293,7 +295,7 @@ class Daemon(ControlTarget):
                                       reports=reports)
         return len(arr) // ev.INTS_PER_EVENT
 
-    # -- captures (§6.6) ----------------------------------------------------
+    # -- captures --------------------------------------------------------
 
     def _arm_capture(self, kind: str, trigger=None, reports=None,
                      note: str | None = None) -> tuple[bool, str]:
@@ -360,7 +362,7 @@ class Daemon(ControlTarget):
             "mode": self.config.capture.mode,
         }
 
-    # -- game gating (§6.10) ------------------------------------------------
+    # -- game gating -----------------------------------------------------
 
     def _scan_processes(self, now: float) -> ScanResult:
         result = self.scanner.scan()
@@ -474,7 +476,7 @@ class Daemon(ControlTarget):
             return False
 
     def load_histogram(self) -> None:
-        """Continue the previous run's distribution across restarts (§6.7)."""
+        """Continue the previous run's statistics across restarts."""
         existing = Histogram.load(self.config.histogram_path)
         self.histogram.merge(existing)
 
@@ -544,7 +546,7 @@ class Daemon(ControlTarget):
             "mlock": self.mlock_message,
         }
 
-    # -- ControlTarget (§6.11) ---------------------------------------------
+    # -- ControlTarget ---------------------------------------------------
 
     def trigger(self, note: str) -> tuple[bool, str]:
         """Always answers OK: "OK <capture-id>" when armed, "OK debounced" (or

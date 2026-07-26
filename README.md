@@ -1,15 +1,19 @@
 # mouse_trap
 
-My mouse cursor randomly teleports, usually to the top-left. Only on Linux,
-never on Windows with the same mouse. Nothing in the logs.
+A diagnostic tool for mice whose cursor randomly teleports across the screen —
+usually toward a corner, usually with nothing in the system logs.
 
-This tells me whether the kernel actually received that jump.
+It answers one question: **did the kernel actually receive that jump?**
 
-- **It did** → the mouse or its wireless link really sent it. Hardware / RF.
-- **It didn't** → something above the kernel moved the pointer. Compositor or app.
+- **Yes** → the mouse or its wireless link really sent it. Hardware, RF, firmware.
+- **No** → something above the kernel moved the pointer. Compositor or application.
 
-It only diagnoses. It doesn't fix anything, and it can't break the mouse — it
-opens the device read-only and never grabs it.
+Those need completely different fixes, and without evidence it's guesswork. A
+corrupted-but-valid mouse report produces no kernel error at all, so there is
+normally nothing to find.
+
+This only diagnoses. It doesn't fix anything, and it can't break your mouse —
+the device is opened read-only and never grabbed.
 
 ## Install
 
@@ -17,17 +21,20 @@ opens the device read-only and never grabs it.
 sudo ./install.sh
 ```
 
-Then bind the Pause key: System Settings → Keyboard → Shortcuts → Add Command,
-`/usr/local/bin/mouse_trap trigger`, shortcut `Pause`.
+Then bind a key to `/usr/local/bin/mouse_trap trigger`. On KDE Plasma:
+System Settings → Keyboard → Shortcuts → Add Command, shortcut `Pause`.
+
+Requires Linux, Python 3.9+, and systemd. No packages to install — standard
+library only.
 
 ## Use
 
 When the cursor jumps:
 
-1. Press **Pause**.
+1. Press the key.
 2. Run **`mouse_trap check`**.
 
-That's it. Example output:
+That's it. Example:
 
 ```
   RESULT     HARDWARE / RF
@@ -46,7 +53,7 @@ That's it. Example output:
 The digest is a small self-describing file — paste it into an LLM and ask what
 it shows.
 
-No setup or calibration period. Each capture is judged against the ordinary
+No calibration or learning period. Each capture is judged against the ordinary
 mouse motion recorded in that same capture, seconds earlier.
 
 ## Commands
@@ -56,7 +63,7 @@ mouse motion recorded in that same capture, seconds earlier.
 | `mouse_trap check` | Analyse the newest capture. **Start here.** |
 | `mouse_trap show` | Same thing, in full detail |
 | `mouse_trap list` | All captures, newest first |
-| `mouse_trap trigger` | What the Pause key runs |
+| `mouse_trap trigger` | What the hotkey runs |
 | `mouse_trap status` | Is it running? how much has it seen? |
 | `mouse_trap reload` | Re-read the config |
 | `mouse_trap report` | Long-run statistics (optional) |
@@ -74,11 +81,13 @@ Root-only: `daemon`, `scan`, `calibrate`.
 
 ## Notes
 
-- Python standard library only. No dependencies.
 - Never logs keystrokes, never opens the keyboard, no network access.
 - Pauses itself while a game is running, and closes the device entirely so it
   costs nothing during play.
 - ~0.05% of one CPU core. Captures capped at 512 MB total.
+- Before blaming the hardware, rule out the cheap causes first —
+  [DOCUMENTATION.md §2](DOCUMENTATION.md#2-before-you-suspect-the-hardware)
+  lists them and how to check each.
 
 ## Development
 
@@ -88,5 +97,5 @@ Root-only: `daemon`, `scan`, `calibrate`.
 
 580 tests, 100% branch coverage, no root or hardware needed.
 
-More detail in [DOCUMENTATION.md](DOCUMENTATION.md). Design rationale in
-[DESIGN.md](DESIGN.md). Open unknowns in [PLACEHOLDERS.md](PLACEHOLDERS.md).
+Full reference in [DOCUMENTATION.md](DOCUMENTATION.md). Unconfirmed
+assumptions in [PLACEHOLDERS.md](PLACEHOLDERS.md).

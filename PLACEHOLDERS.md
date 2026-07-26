@@ -16,74 +16,13 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
 | [P5](#p5) | Mouse report rate | **RESOLVED 2026-07-25: 1000 Hz** |
 | [P6](#p6) | KWin QML `file://` XHR permitted | DEFERRED |
 | [P7](#p7) | Control socket group | OPEN (verified by `install.sh`) |
-| [P8](#p8) | kglobalaccel reload command | OPEN (workaround always available) |
+| [P8](#p8) | Applying a new global shortcut | **RESOLVED 2026-07-25** |
 | [P9](#p9) | Receiver USB sysfs path | **RESOLVED 2026-07-25: 5-2.1.2 correct** |
 | [P10](#p10) | Exclusion-list precedence over path matching | OPEN (design choice) |
 
 ---
 
-## P1 — Kernel evdev buffer size
-
-- **Assumed:** 128 events ≈ 42.7 ms at a peak of 3000 events/s. Derived in
-  design §6.2 from `evdev_compute_buffer_size()` with this device's real
-  capability bits, including a `+7` fixed-headroom term that has varied across
-  kernel versions.
-- **Where it lives:** `[timing] kernel_buffer_events` (default 128), used as
-  the denominator of the adaptive window's fill ratio
-  (`src/mouse_trap/evdev.py:AdaptiveWindow`).
-- **How to resolve:** `sudo mouse_trap calibrate`, then swipe hard and
-  continuously for the few seconds it asks for.
-
-### The measurement method, and the one that does not work
-
-**2026-07-25 — the first implementation was wrong and real hardware proved it.**
-It stalled a read, then counted the events delivered before the first
-`SYN_DROPPED`. On the target machine that printed:
-
-```
-read 41 events after a 1.0 s stall
-SYN_DROPPED x1: the buffer overran.
-  events delivered before the first drop: 0
-  -> kernel_buffer_events ~= 0
-```
-
-That count is **structurally always zero**, on every machine. The kernel's
-`__pass_event()` discards the entire queued backlog on overrun, keeping only
-`SYN_DROPPED` plus the newest event:
-
-```c
-client->tail = (client->head - 2) & (client->bufsize - 1);
-client->buffer[client->tail] = (struct input_event){ .type = EV_SYN,
-                                                     .code = SYN_DROPPED };
-```
-
-So `SYN_DROPPED` is always the *first* event read back after an overrun, and
-the events that were buffered at the moment it filled — exactly the ones worth
-counting — are gone. The 41 events observed were the drop marker plus ~13 ms of
-refill afterwards.
-
-**What replaced it: bracketing.** Drain to empty, stall a known time while the
-mouse moves, read. A clean read of N events proves the buffer holds at least N.
-Probe with stalls from 10 ms to 300 ms, repeated, take the largest clean read,
-and require at least one trial that *did* overrun to confirm the bracket. The
-capacity is the next power of two, because `evdev_compute_buffer_size()` rounds
-up to one.
-
-It refuses to output a number it cannot justify: no overrun observed, every
-trial overran, or no events at all each produce a specific message and exit 1,
-never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
-`config.py` would then have silently clamped to 8.)
-
-- **If wrong:** If the real buffer is 64, the batch window must halve from 10 ms
-  to 5 ms or the margin disappears — `calibrate` prints both config lines when
-  it finds a buffer smaller than the configured one. The failure is not silent
-  either way: `SYN_DROPPED` is counted, logged at WARNING, surfaced by
-  `mouse_trap status`, flagged in `mouse_trap report`, and forces an
-  INCONCLUSIVE verdict in `mouse_trap check` — an absent delta proves nothing if
-  coverage was lost.
-- **Self-protection meanwhile:** the adaptive window halves on any drain above
-  60% fill, so an over-estimated capacity narrows the window before data is
-  actually lost. `max_events_per_drain` is tracked for the whole run.
+# Open
 
 ## P2 — Wine infrastructure exclusion list
 
@@ -103,7 +42,7 @@ never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
 
 ## P3 — Jump thresholds
 
-- **Assumed:** nothing. This is deliberately unset (design D8). Learn mode runs
+- **Assumed:** nothing. This is deliberately unset (D8). Learn mode runs
   with no thresholds and no automatic captures until real data exists.
 - **This blocks nothing.** Manual Pause-key captures work from the first
   second, and `mouse_trap check` reads them with no calibration at all — each
@@ -116,9 +55,9 @@ never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
   derived from p99.9 × a safety factor. `recommend_thresholds()` declines to
   call the data sufficient below 100,000 reports and says so. The honest
   stopping criterion is that the tail buckets of the |dx|/|dy| histograms have
-  stopped gaining new occupancy; the design doc's "≥3 days" is a round number
-  standing in for that, not a statistical requirement (100k reports is roughly
-  100 seconds of actual motion).
+  stopped gaining new occupancy. A rule of thumb of "a few days" stands in for
+  that; it is not a statistical requirement, since 100k reports is roughly 100
+  seconds of actual motion.
 - **If wrong:** a threshold guessed too low cries wolf (the debounce, the
   20/hour cap and the 512 MB directory cap keep it from filling the disk); too
   high and it misses the event automatically — though the Pause key still
@@ -128,29 +67,16 @@ never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
 
 - **Assumed:** unknown. Flat acceleration profile and a 1.25 display scale mean
   the constant is probably simple, but it has not been measured.
-- **Only matters for:** the deferred Layer 3 ratio test (design §9.2), which
+- **Only matters for:** the deferred Layer 3 ratio test (DOCUMENTATION.md §6), which
   compares compositor cursor displacement against Σ(evdev deltas).
 - **How to resolve:** one calibrated move — sum `dx` over a slow drag and
   compare against the `workspace.cursorPos` delta.
 - **If wrong:** no effect on Phase 1. The primary discriminator (absurd delta
   present or absent) needs no unit conversion.
 
-## P5 — Mouse report rate
-
-- **Assumed:** 1000 Hz, giving the 3000 events/s peak used in every buffer
-  calculation.
-- **How to resolve:** `sudo mouse_trap calibrate` now reports it directly —
-  each clean probe measures events/second, divided by three events per report
-  (REL_X + REL_Y + SYN_REPORT). The inter-report gap histogram confirms it over
-  the long run: at 1000 Hz the mass sits in the 500–999 µs and 1000–1999 µs
-  buckets, and a 500 Hz device shifts it one bucket right.
-- **If wrong:** the adaptive window (§6.4) self-corrects, and a *lower* rate
-  only widens the margin. A higher rate would show up as rising fill ratios
-  well before any loss.
-
 ## P6 — KWin QML `file://` XHR permitted
 
-- **Assumed:** unknown. Design §9.2's pause signalling for the deferred Layer 3
+- **Assumed:** unknown. The pause signalling sketched for the deferred Layer 3
   has the root daemon write `/run/mouse_trap/state` and a KWin QML script poll
   it at 1 Hz via `XMLHttpRequest` on a `file://` URL. KWin's QML sandbox may
   forbid that.
@@ -173,35 +99,11 @@ never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
   the project, because it looks like "no jumps happened". Hence the loud check
   in both places.
 
-## P8 — kglobalaccel reload command
-
-- **Assumed:** `systemctl --user restart plasma-kglobalaccel.service` makes a
-  newly written `kglobalshortcutsrc` binding take effect on this Plasma 6
-  session. The design doc's `kquitapp6 kglobalaccel5 && kglobalaccel5 &` refers
-  to the Plasma 5 binary name, which is not present here.
-- **How to resolve:** run the command and press Pause. If no capture appears,
-  log out and back in.
-- **If wrong:** cosmetic only. Logging out and back in always applies the
-  binding, and `install.sh` says so.
-
-## P9 — Receiver USB sysfs path
-
-- **Assumed:** `/sys/bus/usb/devices/5-2.1.2` (from the investigation in design
-  §2). Read at capture time for `power/control`, `power/runtime_status` and
-  `speed`.
-- **How to resolve:** `readlink -f /sys/class/input/eventN/device` after
-  resolving the by-id symlink, or `lsusb -t`.
-- **If wrong:** each unreadable file is recorded in the capture header as
-  `<unavailable: ...>` rather than raising. The capture itself — the actual
-  evidence — is unaffected. The path is not currently configurable; if the
-  receiver moves ports permanently, edit `read_usb_state`'s default in
-  `src/mouse_trap/capture.py`.
-
 ## P10 — Exclusion-list precedence over path matching
 
-- **Assumed (implementation decision, not in the design doc):** a `comm` in
+- **Assumed (an implementation decision, not dictated by the spec):** a `comm` in
   `exclude_comm` is **terminal** — rules 2 (path) and 3 (regex) are not tried
-  for it. The design says rules run "in order" but does not say whether an
+  for it. The rules run "in order", which does not by itself say whether an
   exclusion is final.
 - **Why:** Wine infrastructure lives under `steamapps/common/` too. Letting
   rule 2 re-match `explorer.exe` at that path would defeat the exclusion list
@@ -215,10 +117,9 @@ never a bogus value. (The old code emitted `kernel_buffer_events = 0`, which
 
 ---
 
-## Resolved
+# Resolved
 
-Resolving a placeholder means recording the measurement here, not deleting the
-row — what was assumed, and why, is part of the diagnostic record.
+What was assumed, and what measurement replaced it.
 
 ### P1 — Kernel evdev buffer size = **128 events** (2026-07-25)
 
@@ -246,18 +147,92 @@ between 40 ms and 45 ms. The largest clean read was **120 events**, so capacity
 ≥ 120; the next power of two is **128**, and `evdev_compute_buffer_size()`
 guarantees a power of two.
 
-**This confirms the design's derivation in §6.2**, including the `+7` fixed
+**This confirms the derivation in DOCUMENTATION.md §4**, including the `+7` fixed
 headroom term that had varied across kernel versions. 128 events ÷ 3000
 events/s = 42.7 ms, and the measured transition is 40–45 ms.
 
 **Consequences:** none — `[timing] kernel_buffer_events = 128` was already
-correct, and `batch_window_ms` stays at 10.0. The budget in §6.2 holds: a 10 ms
+correct, and `batch_window_ms` stays at 10.0. The budget in DOCUMENTATION.md §4 holds: a 10 ms
 window against a 42.7 ms buffer leaves ~32.6 ms of scheduling slack.
 
 The erratic event counts in the overrun rows (6, 17, 39, 104, 54…) are the
 kernel discarding its backlog and refilling by an arbitrary amount before the
 read — visible confirmation of the `__pass_event()` behaviour that made the
 original measurement method impossible.
+
+#### How it is measured, and why the obvious method cannot work
+
+The intuitive approach — stall a read, then count the events delivered before
+the first `SYN_DROPPED` — produces this:
+
+```
+read 41 events after a 1.0 s stall
+SYN_DROPPED x1: the buffer overran.
+  events delivered before the first drop: 0
+  -> kernel_buffer_events ~= 0
+```
+
+That count is **structurally always zero**, on every machine. The kernel's
+`__pass_event()` discards the entire queued backlog on overrun, keeping only
+`SYN_DROPPED` plus the newest event:
+
+```c
+client->tail = (client->head - 2) & (client->bufsize - 1);
+client->buffer[client->tail] = (struct input_event){ .type = EV_SYN,
+                                                     .code = SYN_DROPPED };
+```
+
+So `SYN_DROPPED` is always the *first* event read back after an overrun, and
+the events that were buffered at the moment it filled — exactly the ones worth
+counting — are gone. The 41 events observed were the drop marker plus ~13 ms of
+refill afterwards.
+
+**The method that works is bracketing.** Drain to empty, stall a known time while the
+mouse moves, read. A clean read of N events proves the buffer holds at least N.
+Probe with stalls from 10 ms to 300 ms, repeated, take the largest clean read,
+and require at least one trial that *did* overrun to confirm the bracket. The
+capacity is the next power of two, because `evdev_compute_buffer_size()` rounds
+up to one.
+
+`calibrate` refuses to output a number it cannot justify: no overrun observed,
+every trial overran, or no events at all each produce a specific message and a
+nonzero exit rather than a bogus value.
+
+- **If wrong:** If the real buffer is 64, the batch window must halve from 10 ms
+  to 5 ms or the margin disappears — `calibrate` prints both config lines when
+  it finds a buffer smaller than the configured one. The failure is not silent
+  either way: `SYN_DROPPED` is counted, logged at WARNING, surfaced by
+  `mouse_trap status`, flagged in `mouse_trap report`, and forces an
+  INCONCLUSIVE verdict in `mouse_trap check` — an absent delta proves nothing if
+  coverage was lost.
+- **Self-protection meanwhile:** the adaptive window halves on any drain above
+  60% fill, so an over-estimated capacity narrows the window before data is
+  actually lost. `max_events_per_drain` is tracked for the whole run.
+
+### P5 — Mouse report rate = **1000 Hz** (2026-07-25)
+
+Measured in the same run: the largest clean probe read 120 events in 40 ms,
+which at three events per report (REL_X + REL_Y + SYN_REPORT) is 1000 reports
+per second. This is the value every buffer calculation assumed, so the
+3000 events/s peak stands.
+### P8 — Applying a new global shortcut (2026-07-25)
+
+On **Plasma 6 Wayland the global-shortcut server lives inside KWin**, not in a
+separate daemon. `plasma-kglobalaccel.service` exists but stays inactive — that
+binary is the X11 fallback — while `org.kde.kglobalaccel` is owned by
+`kwin_wayland`. Restarting the systemd unit therefore does nothing.
+
+KWin reads `kglobalshortcutsrc` only at startup, so a binding written to that
+file by an installer is invisible until the next login, and querying
+`allComponents` over D-Bus will not list it.
+
+Two ways to apply one:
+
+- **Log out and back in** — KWin re-reads the file at startup.
+- **Bind it through the GUI**, which registers with the running KWin
+  immediately: System Settings → Keyboard → Shortcuts → Add Command.
+
+The GUI route is the reliable one and needs no session restart.
 
 ### P9 — Receiver USB sysfs path = **`/sys/bus/usb/devices/5-2.1.2`** (2026-07-25)
 
@@ -268,15 +243,10 @@ idVendor   046d        idProduct  c539        product  USB Receiver
 speed      12          (full-speed, as expected for a Lightspeed receiver)
 ```
 
-Matches design §3, and `/dev/input/by-id/usb-Logitech_USB_Receiver-if02-event-mouse`
+Matches the documented topology, and the by-id mouse node
 resolves to `event3` as documented. The `power/control`, `power/runtime_status`
 and `speed` reads in every capture header are therefore looking at the right
-device. Still hardcoded in `read_usb_state()`; if the receiver is moved to
-another port permanently, that default needs editing (see the TODO).
-
-### P5 — Mouse report rate = **1000 Hz** (2026-07-25)
-
-Measured in the same run: the largest clean probe read 120 events in 40 ms,
-which at three events per report (REL_X + REL_Y + SYN_REPORT) is 1000 reports
-per second. This is the value every buffer calculation in §6.2 assumed, so the
-3000 events/s peak stands.
+device. The path is hardcoded in `read_usb_state()`. If the receiver is moved to a
+different port permanently, that default needs editing; an unreadable file is
+recorded in the capture header as `<unavailable: ...>` rather than raising, so
+the evidence itself is never at risk.

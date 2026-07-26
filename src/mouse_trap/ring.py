@@ -1,4 +1,4 @@
-"""Fixed-capacity event ring buffer (design §6.5, D7).
+"""Fixed-capacity event ring buffer (DOCUMENTATION.md §4, D7).
 
 Sized by *event count*, not wall-clock, so the stated retention window is a
 floor rather than a target.  Capacity is a power of two so the write index
@@ -18,7 +18,7 @@ class RingBuffer:
     """Raw evdev bytes in, ordered raw evdev bytes out.
 
     Events are stored verbatim -- decoding happens only when a capture is
-    produced (§6.3).
+    produced (DOCUMENTATION.md §4).
     """
 
     def __init__(self, capacity_events: int):

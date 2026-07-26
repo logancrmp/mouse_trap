@@ -1,4 +1,4 @@
-"""CLI dispatch (design §8, plus the turnkey commands).
+"""CLI dispatch (DOCUMENTATION.md §7, plus the turnkey commands).
 
 The everyday path is three steps and needs no calibration or learn period:
 
@@ -404,7 +404,7 @@ def cmd_scan(args, cfg, out=sys.stdout, err=sys.stderr) -> int:
 
 def cmd_calibrate(args, cfg, out=sys.stdout, err=sys.stderr,
                   source=None, sleeper=time.sleep, reader=input) -> int:
-    """Resolve P1 by bracketing the kernel evdev buffer (§6.2).
+    """Resolve P1 by bracketing the kernel evdev buffer (DOCUMENTATION.md §4).
 
     Counting the events delivered before the first SYN_DROPPED does not work:
     the kernel discards the backlog on overrun, so that count is always zero.

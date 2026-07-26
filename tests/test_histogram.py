@@ -1,4 +1,4 @@
-"""Histogram bucketing, percentiles, persistence, merge (design §10.2)."""
+"""Histogram bucketing, percentiles, persistence, merge (DOCUMENTATION.md §15)."""
 
 from __future__ import annotations
 

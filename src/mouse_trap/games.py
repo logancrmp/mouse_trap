@@ -1,4 +1,4 @@
-"""Game detection by /proc polling (design §6.10, D9).
+"""Game detection by /proc polling (DOCUMENTATION.md §4, D9).
 
 Measured at 3-4 ms per scan (~0.035% of a core), which is why this is a poll
 and not a pidfd/cgroup watcher: the fancier design bought 0.035% of a core in
@@ -71,7 +71,7 @@ class ScanResult:
 
 class ProcessScanner:
     """Reads a /proc tree.  ``proc_root`` is injectable so classification is
-    tested against a fake tree in a tmpdir (§10.1)."""
+    tested against a fake tree in a tmpdir (DOCUMENTATION.md §15)."""
 
     def __init__(self, games_config, proc_root: str = "/proc"):
         self.config = games_config
@@ -118,7 +118,7 @@ class ProcessScanner:
 
     def classify(self, pid: int, comm: str, exe_reader=None) -> Match | None:
         """Classify one process.  ``exe_reader`` is called at most once and
-        only if ``comm`` did not already settle the matter (§6.10)."""
+        only if ``comm`` did not already settle the matter (DOCUMENTATION.md §4)."""
         lowered = comm.lower()
         if self._suffix and lowered.endswith(self._suffix):
             if lowered in self._excluded:

@@ -1,82 +1,121 @@
 # mouse_trap — Documentation
 
-Complete reference: what it does, how it works, every command, every config
-key, and how to read what it produces.
+Complete reference: what it does, how it decides, every command, every config
+key, and the engineering rationale behind the parts that look unusual.
 
-For the short version see [README.md](README.md). For *why* each decision was
-made, see [DESIGN.md](DESIGN.md). For what is still assumed, see
-[PLACEHOLDERS.md](PLACEHOLDERS.md).
+For the short version see [README.md](README.md). For assumptions that are not
+yet confirmed, see [PLACEHOLDERS.md](PLACEHOLDERS.md).
 
 ---
 
 ## Contents
 
-1. [The problem and the question](#1-the-problem-and-the-question)
-2. [How it answers that question](#2-how-it-answers-that-question)
-3. [Architecture](#3-architecture)
-4. [The diagnostic layers](#4-the-diagnostic-layers)
-5. [Commands](#5-commands)
-6. [Configuration](#6-configuration)
-7. [Output formats](#7-output-formats)
-8. [Reading a capture](#8-reading-a-capture)
-9. [Safety properties](#9-safety-properties)
-10. [Performance](#10-performance)
-11. [Installation and files](#11-installation-and-files)
-12. [Troubleshooting](#12-troubleshooting)
-13. [Development](#13-development)
+1. [What this is](#1-what-this-is)
+2. [Before you suspect the hardware](#2-before-you-suspect-the-hardware)
+3. [How it decides](#3-how-it-decides)
+4. [Architecture](#4-architecture)
+5. [Design decisions](#5-design-decisions)
+6. [The diagnostic layers](#6-the-diagnostic-layers)
+7. [Commands](#7-commands)
+8. [Configuration](#8-configuration)
+9. [Protocol and digest formats](#9-protocol-and-digest-formats)
+10. [Reading a capture](#10-reading-a-capture)
+11. [Safety and non-goals](#11-safety-and-non-goals)
+12. [Performance](#12-performance)
+13. [Installation and files](#13-installation-and-files)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Development](#15-development)
 
 ---
 
-## 1. The problem and the question
+## 1. What this is
 
-A mouse cursor intermittently teleports, generally to the top or top-left of
-the screen. It happens only on this Linux desktop, never on Windows with the
-same mouse, during ordinary desktop use rather than in games.
+A cursor that intermittently teleports — often to a screen corner — is one of
+the harder desktop faults to pin down, because the usual evidence is missing. A
+corrupted-but-valid-length HID report produces **no kernel error at all**. At
+the kernel level it is indistinguishable from a very fast mouse movement, so
+nothing appears in the logs and there is nothing to grep for.
 
-Nothing appears in the system logs, and that absence is informative: a
-corrupted-but-valid-length HID report produces no kernel error at all. At the
-kernel level it is indistinguishable from a very fast mouse movement.
-
-So `mouse_trap` asks exactly one question:
+`mouse_trap` asks exactly one question:
 
 > When the cursor jumps, does the kernel's evdev stream contain a
 > correspondingly huge relative delta?
 
 | Answer | Meaning | Where to look next |
 |---|---|---|
-| **Yes** | The device or its wireless link genuinely reported that motion | Hardware, RF interference, firmware |
-| **No** | Something above the kernel warped the pointer | Compositor (KWin/Wayland), or an application |
+| **Yes** | The device or its link genuinely reported that motion | Hardware, RF interference, firmware |
+| **No** | Something above the kernel warped the pointer | Compositor, or an application |
 
 Those lead to completely different remedies. The **absence** of a matching
 delta is as much a result as its presence — which is why a manual trigger key
 is half the experiment, not a convenience.
 
-### Why a wireless-interference hypothesis is the starting suspicion
+### Requirements
 
-The receiver sits two USB hubs deep inside a dock whose other side carries USB
-3.0, which emits broadband noise in the 2.4 GHz band the wireless link uses.
-Pointer acceleration is flat, so one corrupt delta maps ~1:1 to pixels with
-nothing absorbing it — whereas Windows' default acceleration curve would
-partially swallow the same bad report. And a bias toward *top-left*
-specifically is the signature of a sign-extension artifact: a corrupted high
-byte with the sign bit set yields large negative X **and** Y.
+- Linux with evdev (`/dev/input/`)
+- Python 3.9+ — **standard library only**, no packages to install
+- systemd, for running the daemon
+- Any desktop for the trigger hotkey; the installer can wire up KDE Plasma
+  automatically
 
-This is a hypothesis, not a conclusion. The tool exists to test it.
+It is a diagnostic instrument, not a fix. Mitigation is a separate problem, and
+[§6](#6-the-diagnostic-layers) records the options.
 
 ---
 
-## 2. How it answers that question
+## 2. Before you suspect the hardware
+
+A jumping cursor has several plausible causes. Ruling out the cheap ones first
+costs minutes and can save days.
+
+| Suspect | How to check it | What clears it |
+|---|---|---|
+| **Compositor scripts warping the pointer** | Audit any window-management or snapping scripts you have enabled. On KWin, check whether they *write* a cursor position or merely read one — the KWin JS API exposes no cursor-warp call at all, so a script that only reads `workspace.cursorPos` cannot be responsible | No script writes a pointer position |
+| **USB autosuspend on the receiver** | `cat /sys/bus/usb/devices/<dev>/power/control` | Reads `on` (autosuspend disabled) |
+| **2.4 GHz Wi-Fi contention** with a wireless receiver | Check the band your AP uses — `iw dev` or your router's UI | The AP is on 5 GHz, so it is not sharing the band with the mouse link |
+| **Bluetooth interference** | `bluetoothctl devices Connected` | Adapter idle or powered off; a busy adapter shares 2.4 GHz with the mouse |
+| **Multi-monitor edge clamping** | Reproduce with a single output enabled | Single-screen setups cannot exhibit it |
+| **Kernel USB/HID errors** | `journalctl -k --since "-7 days" \| grep -Ei "usb\|hid\|xhci"` | Errors only at boot enumeration, none during use |
+
+Two more worth knowing:
+
+**Pointer acceleration masks or amplifies the fault.** With a flat acceleration
+profile, one corrupt delta maps roughly 1:1 to pixels with nothing absorbing
+it. Windows' default acceleration curve partially swallows the same bad report
+— which is why identical hardware can misbehave on Linux and appear fine on
+Windows. That difference is a clue about *damping*, not about which OS is
+buggy.
+
+**Where the receiver is plugged in matters.** A wireless receiver buried in a
+hub or a dock sits next to USB 3.0 signalling, which emits broadband noise in
+the 2.4 GHz band that wireless mice use. Moving the receiver to a direct
+motherboard port — ideally on a short extension cable near the mouse — is the
+single highest-value experiment, and it is free.
+
+> Do that experiment *after* you have captured a jump, not before. Changing the
+> hardware first destroys the evidence you were about to collect.
+
+**A jump biased toward the top-left specifically** is the signature of a
+sign-extension artifact: a corrupted high byte with the sign bit set yields a
+large negative X **and** Y at once. A wide desktop saturates Y long before X,
+so jumps clamp vertically far more visibly than horizontally.
+
+---
+
+## 3. How it decides
 
 ### The capture
 
 The daemon continuously records raw kernel input events into a ring buffer
-holding **1,048,576 events (~25 MB)** — at a peak of 3000 events/s that is a
+holding **1,048,576 events (~25 MB)**. At a peak of 3000 events/s that is a
 guaranteed floor of **≥5.8 minutes** of history, and far longer in practice
 since a mouse is not moving at full rate continuously.
 
-When you press the trigger key, it writes out the preceding 60 seconds plus 2
+When you press the trigger key it writes out the preceding 60 seconds plus 2
 seconds of what happens next, as a single JSON Lines file. The reaction-time
-worry — "it might take me a few seconds to hit the key" — is entirely absorbed.
+worry — "it might take me a few seconds to hit the key" — is entirely absorbed;
+even a 30-second reaction under continuous full-rate motion leaves ~10×
+headroom.
 
 ### The analysis, and why no calibration is needed
 
@@ -86,18 +125,18 @@ device, under the same conditions. A jump is a jump precisely because it is
 wildly out of line with the motion around it — a comparison available within a
 single capture, on the very first one.
 
-`mouse_trap check` computes, for the capture:
+For each capture, `check` computes:
 
 - the **peak** single-report displacement `sqrt(dx² + dy²)`
 - that capture's own **99th percentile, excluding the peak itself**, so one
   outlier cannot inflate the baseline it is measured against
 - the **inter-report gap** immediately preceding the peak
 
-and returns a verdict only when the peak clears **both**:
+and returns a hardware verdict only when the peak clears **both** tests:
 
 | Test | Default | Why |
 |---|---|---|
-| Absolute floor | ≥ **300 units** | A hard flick legitimately reaches 100–200 units in one 1 ms report |
+| Absolute floor | ≥ **300 units** | A hard flick legitimately reaches 100–200 units in a single 1 ms report |
 | Relative outlier | ≥ **8×** the capture's own p99 | Distinguishes "big" from "categorically different" |
 
 Both are printed with every result and overridable with `--jump-floor` and
@@ -116,17 +155,17 @@ The inter-report gap before the spike separates two different faults:
 
 | Verdict | Conditions |
 |---|---|
-| **HARDWARE / RF** | Peak ≥ floor **and** ≥ ratio × p99, no coverage loss |
+| **HARDWARE / RF** | Peak ≥ floor **and** ≥ ratio × p99, with no coverage loss |
 | **SOFTWARE** | Peak below the floor — nothing large reached the kernel |
 | **INCONCLUSIVE** | Peak above the floor but not an outlier (a hard flick), **or** any `SYN_DROPPED` in the run |
 | **NO DATA** | No motion reports in the window at all |
 
 `SYN_DROPPED` forces INCONCLUSIVE deliberately: if the kernel overwrote events
-before we read them, an absent delta proves nothing.
+before they were read, an absent delta proves nothing.
 
 ---
 
-## 3. Architecture
+## 4. Architecture
 
 One process, one thread, two states.
 
@@ -138,7 +177,7 @@ One process, one thread, two states.
 │      ↓ evdev readable                                       │
 │  deliberate ~10 ms batch window (adaptive)                  │
 │      ↓                                                      │
-│  drain → ring buffer → histogram / threshold                │
+│  drain → ring buffer → statistics / threshold               │
 │                                                             │
 │  every 10 s: scan /proc for games                           │
 └─────────────────────────────────────────────────────────────┘
@@ -151,36 +190,87 @@ One process, one thread, two states.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### Key mechanics
+### The evdev record
 
-**Blocking poll, not a timer.** A timer-driven loop spends part of its buffer
-budget by design and compounds lateness. Blocking wakes on data, is
-self-correcting (lateness → bigger batch), and yields the full kernel buffer as
-scheduling slack.
+Events arrive as `struct input_event`, 24 bytes on x86-64:
 
-**A deliberate batch window.** After waking, it waits ~10 ms before draining,
-cutting wakeups roughly 5× (1000/s → 200/s). The kernel's evdev buffer holds
-**128 events ≈ 42.7 ms** at peak rate — measured, see PLACEHOLDERS P1 — so a
-10 ms window leaves ~32 ms of scheduling slack.
+```c
+struct input_event {
+    struct timeval time;   /* 16 bytes: tv_sec, tv_usec */
+    __u16 type;
+    __u16 code;
+    __s32 value;
+};
+```
 
-**Adaptive window.** After each drain, `fill = events_read / capacity`:
+Read as `array('i')` with stride 6, that is:
+
+| index | meaning |
+|---|---|
+| 0, 1 | `tv_sec` (low, high) |
+| 2, 3 | `tv_usec` (low, high) |
+| 4 | `type` \| `code << 16` |
+| 5 | `value` |
+
+Timestamps are `CLOCK_REALTIME`, deliberately left at the kernel default so
+they correlate directly with `journalctl`. A `CLOCK_MONOTONIC` reading is
+recorded alongside each capture so NTP steps can be detected after the fact.
+
+### The batch window and the kernel's buffer
+
+The kernel gives each evdev client a fixed ring. For a plain relative mouse it
+works out to **128 events**, which at a peak of 3000 events/s is **≈42.7 ms**
+of headroom. There is no ioctl to enlarge it. Exceed it and the kernel emits
+`SYN_DROPPED` and discards the backlog.
+
+So after waking, the daemon deliberately waits ~10 ms before draining. That
+cuts wakeups roughly 5× (1000/s → 200/s) at the cost of 10 ms out of the 42.7,
+leaving ~32 ms of scheduling slack. Measured `sleep()` overshoot is 0.06 ms, so
+the window is precise enough to budget against exactly.
+
+The window then adapts:
 
 ```
+fill = events_read / capacity
 fill > 0.60  →  window = max(1 ms,  window / 2)      # back off fast
 fill < 0.20  →  window = min(20 ms, window * 1.25)   # grow slowly
 ```
 
 Asymmetric on purpose: shrink fast to protect the margin, grow slowly to avoid
-oscillation.
+oscillation. The high-water mark of events-per-drain is tracked for the whole
+run, so approaching the edge is visible *before* data is lost.
 
-**No decoding in steady state.** Events are copied into the ring verbatim.
-Batch summaries use `array('i')` slices, which run in C. Full per-event
-decoding happens only when a capture is written.
+### Draining
 
-**Closing the fd when paused.** An open-but-idle evdev fd still costs the
-kernel a spinlock and a buffer copy on *every* input event. Closing removes us
-from that client list, so during gaming we contribute exactly zero to the input
-hot path — the path where latency actually matters.
+Read everything available into a preallocated buffer, wrap it in `array('i')`,
+and evaluate with slices — `arr[4::6]` for type/code, `arr[5::6]` for values —
+so `min`/`max` run in C. Raw bytes go into the ring verbatim; **nothing is
+decoded in steady state**. Full per-event decoding happens only when a capture
+is written.
+
+On `SYN_DROPPED`: discard everything up to and including the next
+`SYN_REPORT`, increment a counter, and record a coverage gap with its
+timestamp. This is never silent — coverage accounting depends on it.
+
+### The ring buffer
+
+Sized by **event count, not wall-clock**, which makes the retention window a
+floor rather than a target: it holds N events, which is ≥5 minutes at peak rate
+and far longer when the mouse is idle or slow. Time-based pruning would discard
+useful history during quiet periods.
+
+Capacity is a power of two so the index wraps with a mask rather than a modulo.
+The backing store is preallocated once, so there is zero allocation on the
+append path, and `mlockall` pins it against swap (failure is a warning, never
+fatal).
+
+### Closing the fd when paused
+
+An open-but-idle evdev fd still costs the kernel work on *every* input event:
+the driver takes a spinlock and copies into each registered client's buffer.
+Closing removes the process from that client list entirely, so while a game is
+running the tool contributes exactly zero to the input hot path — the path
+where latency actually matters.
 
 ### Coverage accounting
 
@@ -196,14 +286,14 @@ of the time the tool was actually watching.
 
 ### Device lifecycle
 
-The mouse sleeps, the link drops, the receiver re-enumerates and `eventN` can
+Wireless mice sleep, links drop, receivers re-enumerate, and `eventN` can
 renumber. Therefore:
 
 - the device is always resolved via its stable `/dev/input/by-id/...` path
 - on `ENODEV`/`EIO`: close, log, retry with backoff (0.5 s → 5 s cap), **never
   exit**
-- if absent at startup, start anyway and wait
-- every connect and disconnect is logged — under the RF hypothesis these are
+- if the device is absent at startup, start anyway and wait
+- every connect and disconnect is logged — for a suspected RF fault these are
   themselves data
 
 ### Game detection
@@ -221,43 +311,82 @@ Classification, in order:
    `/lutris/`, or a configured games root.
 3. **Explicit regexes** from config, matched against `comm` and the exe path.
 
-Transitions are edge-triggered and logged with the matched process names.
+`comm` is read for every PID; `readlink /proc/PID/exe` runs only for processes
+whose name did not already settle the matter. Transitions are edge-triggered
+and logged with the matched process names.
 
 ---
 
-## 4. The diagnostic layers
+## 5. Design decisions
 
-The design defines three layers. **Only Layer 1 is built**, because if it
-catches a jump with a matching absurd delta the question is answered and the
-others are unnecessary.
+The parts of this design that look unusual are deliberate. Each of these was
+argued to a conclusion, and the reasoning is recorded so it is not silently
+undone later.
+
+| # | Decision | Rationale |
+|---|---|---|
+| **D1** | **Read-only; never `EVIOCGRAB`** | The tool must be incapable of breaking the mouse, even on crash. A filtering layer *would* need to grab; this deliberately does not |
+| **D2** | **Blocking `poll()`, not a fixed-cadence timer** | A timer-driven loop spends part of its buffer budget by design and compounds lateness. Blocking wakes on data, is self-correcting (lateness → bigger batch), and yields the full kernel buffer as slack. There is no timeslot to miss |
+| **D3** | **A deliberate ~10 ms batch window, adaptive** | Cuts wakeups ~5× for 10 ms of the ~43 ms budget. Measured sleep overshoot is 0.06 ms, so the window can be budgeted exactly. Adaptive sizing self-protects if the real event rate exceeds assumptions |
+| **D4** | **`Nice=0`, not a positive nice value** | Being "polite" directly worsens wakeup latency — the exact risk that matters — and at ~0.05% CPU it buys nothing measurable. `IOSchedulingClass=idle` is used instead, since disk writes are rare and off the hot path |
+| **D5** | **Single-threaded** | With threads, `SCHED_FIFO` on a reader would be largely defeated by the GIL: `read()` drops it, but the thread needs it back immediately, and the default switch interval is 5 ms — 12% of the budget lost in userspace, not the kernel. Single-threaded sidesteps this entirely |
+| **D6** | **No `SCHED_FIFO`/`SCHED_DEADLINE`** | Viable, but unnecessary: a nice-0 task failing to be scheduled for >43 ms on a modern multicore machine is pathological. Instrument first; escalate only with data |
+| **D7** | **Ring sized by event count, not wall-clock** | Makes the stated window a floor rather than a target. Time-based pruning would discard useful history during quiet periods |
+| **D8** | **No thresholds until there is data** | A hard flick legitimately produces large deltas. A guessed threshold either misses real jumps or cries wolf. The distribution is itself diagnostic — a bimodal one with an isolated far-out cluster *is* the jump signature |
+| **D9** | **Game gating by `/proc` polling, in both states** | Measured at 0.035% of a core. A `pidfd`-based design was prototyped and working, then deliberately dropped: it saved 0.035% of a core in exchange for PID-reuse races and multi-fd bookkeeping |
+| **D10** | **When paused, `close()` the fd — don't just stop reading** | An open-but-idle evdev fd still costs the kernel a spinlock and a copy per event. Closing removes us from that list entirely |
+| **D11** | **Root service plus a control socket**, rather than a user service in the `input` group | Widening the `input` group would let any process running as the user read *all* input devices, including the keyboard. The cost is cross-privilege IPC, solved by the socket |
+| **D12** | **A single unmodified key as the trigger** | It must be hittable blind at the moment the cursor has just teleported. A three-key chord is not |
+| **D13** | **The manual trigger is half the experiment** | Auto-trigger fires → hardware. Manual trigger fires and the ring shows *no* corresponding delta → software warp. The absence of evdev data is itself the signal, which is why no compositor-side cursor position is required for the primary discriminator |
+| **D14** | **Layers 2 and 3 deferred** | If Layer 1 catches a jump with a matching absurd delta, the question is answered and neither is needed |
+
+---
+
+## 6. The diagnostic layers
+
+Three layers are possible. **Only Layer 1 is built**, because if it catches a
+jump with a matching absurd delta the question is answered and the others are
+unnecessary (D14).
 
 ### Layer 1 — raw evdev (built)
 
 Reads the kernel's evdev stream directly: relative deltas exactly as the driver
 produced them, before the compositor sees anything. Answers the primary
-question on its own. Everything in this document describes Layer 1.
+question on its own. Everything else in this document describes Layer 1.
 
 ### Layer 2 — libinput, post-acceleration (not built)
 
 `libinput debug-events` shows deltas *after* pointer acceleration, i.e. between
 evdev and the compositor. Comparing raw evdev against accelerated output would
-catch acceleration or driver misbehaviour — a fault that is invisible to Layer
-1 because the corruption happens downstream of it. Read-only by default, so it
-is safe; it would run as a managed subprocess killed on pause.
+catch acceleration or driver misbehaviour — a fault invisible to Layer 1
+because the corruption happens downstream of it. It is read-only by default, so
+it is safe; it would run as a managed subprocess, killed on pause.
 
 ### Layer 3 — compositor cursor position (not built)
 
-Wayland deliberately does not give clients the global cursor position, and
-several routes are **verified dead ends**:
+Wayland deliberately does not give clients the global cursor position. Two
+routes are **verified dead ends**, recorded so nobody re-derives them:
 
 - **XWayland `XQueryPointer`** returns a frozen `(0,0)`, because KWin only
   forwards pointer events to XWayland while the cursor is over an X11 surface.
-- **D-Bus** — every KWin object path was introspected. Nothing exposes cursor
-  position.
+  (It may work *inside* an XWayland game — but those are exactly the sessions
+  the tool pauses for.)
+- **D-Bus** — every KWin object path was introspected. `/Scripting` exposes
+  only script loading and unloading; nothing on `/KWin`, `/Compositor`,
+  `/ColorPicker` or `/Effects` exposes a cursor or pointer position.
 
-The only viable route is a KWin script reading `workspace.cursorPos`, sampled
-by a QML `Timer` (the plain JS engine has no timer). 60 Hz is ample: a jump is
-a step function, not a trajectory — you need to *bracket* it, not trace it.
+The only viable route is a compositor script reading `workspace.cursorPos`,
+sampled by a QML `Timer` — the plain JS engine has no timer, which is why a
+read-only script can otherwise only log on window signals.
+
+**Sampling rate does not need to match the mouse.** A jump is a step function,
+not a trajectory: you need to bracket it (position before, position after), not
+trace it. 60 Hz is ample; the microsecond precision lives on the evdev side.
+
+The script should keep a small in-memory ring and emit a line **only** when
+inter-sample displacement exceeds a threshold, making it an independent,
+self-filtering, compositor-level jump detector rather than a 60-per-second
+firehose.
 
 **The real discriminator would be the ratio**, not either signal alone:
 
@@ -270,26 +399,28 @@ This also dissolves the false-positive problem: a hard flick produces a big
 displacement too, but with *proportional* deltas. Only a mismatch is
 pathological.
 
-**Risk if ever enabled:** it puts code inside the compositor on a daily
-driver. A buggy script can degrade or hang KWin.
+**Risk if ever enabled:** it puts code inside the compositor on a daily driver.
+A buggy script can degrade or hang the session. Keep it tiny, wrap the timer
+body in try/catch, and remember that unloading it over D-Bus is a one-line
+back-out.
 
-### Phase 3 — mitigation (out of scope)
+### Mitigation, if the cause proves unfixable
 
-Recorded so the options are known, should the cause prove unfixable:
+Out of scope for this tool, recorded so the options are known:
 
 | Approach | Verdict |
 |---|---|
-| libinput jump filter | **Does not exist** for relative devices — its hysteresis is touchpad-only |
-| udev/hwdb | Can remap axes and resolution, **cannot** filter by magnitude |
-| Userspace evdev filter | Grab the device, forward via `uinput`, drop oversized reports. Works, but a crash takes the mouse with it |
-| **HID-BPF** | Kernel 7.1 ships `hid_bpf`: inspect and rewrite raw report bytes before the HID core parses them. No device grab, no added latency, survives reboots. **The clean permanent fix** |
+| libinput jump filter | **Does not exist** for relative devices — its hysteresis and jump suppression are touchpad-only, with no config knob |
+| udev/hwdb | Can remap axes and set resolution, **cannot** filter by magnitude |
+| Userspace evdev filter | Grab the real device, forward via `uinput`, drop reports exceeding a magnitude threshold. `interception-tools` is purpose-built for it. Two caveats: threshold calibration is genuinely hard, and a grab means a crashed daemon takes the mouse with it |
+| **HID-BPF** | Kernel 6.3+ ships `hid_bpf`: attach a program that inspects and rewrites raw report bytes before the HID core parses them. No out-of-tree module, no device grab, no added userspace latency, survives reboots. **The clean permanent fix** |
 
 Any threshold for these must come from real captured data — which is the entire
 reason Layer 1 comes first.
 
 ---
 
-## 5. Commands
+## 7. Commands
 
 ### Everyday
 
@@ -305,8 +436,8 @@ verdict, the evidence, what to do next, and the path to an LLM digest.
 | `--jump-floor UNITS` | 300 | Below this, nothing counts as a jump |
 | `--outlier-ratio N` | 8.0 | How far the peak must exceed the capture's own p99 |
 
-Warns loudly if the newest capture is old — if you just pressed the key and the
-newest capture is four hours old, the key is not working.
+It warns loudly if the newest capture is old — if you just pressed the key and
+the newest capture is four hours old, the key is not working.
 
 #### `mouse_trap show [capture]`
 
@@ -324,11 +455,11 @@ note. `--json` for machine output.
 
 #### `mouse_trap trigger [note]`
 
-What the Pause key runs. Requests a capture and prints `OK <capture-id>`, or
+What the hotkey runs. Requests a capture and prints `OK <capture-id>`, or
 `OK debounced` / `OK rate_limited` if gated. Deliberately fast and
-dependency-free.
+dependency-free, because it sits on a keypress.
 
-Anything you type after it is recorded as a note in the capture:
+Anything you type after it is recorded in the capture:
 
 ```bash
 mouse_trap trigger "jumped to top-left while typing in Firefox"
@@ -349,7 +480,7 @@ silently ignored.
 
 Long-run histograms — `|dx|`, `|dy|`, displacement, inter-report gaps, events
 per drain, drain latency — plus recommended thresholds for automatic
-triggering. Optional; see [§6](#optional-automatic-triggering).
+triggering. Optional; see [§8](#optional-automatic-triggering).
 
 `--json` for the recommendation alone, `--safety N` to change the margin over
 p99.9, `--path` to read a specific histogram file.
@@ -364,7 +495,7 @@ Runs the daemon in the foreground. systemd does this for you.
 
 One-shot game classification dump: which processes matched, which rule matched
 them, which were excluded. Run it during a real game launch to validate the
-exclusion list (PLACEHOLDERS P2).
+exclusion list.
 
 `--json` for machine output, `--proc PATH` to point at a fake `/proc` tree.
 
@@ -395,7 +526,7 @@ Manual override, for testing. `pause` with no argument is indefinite.
 
 ---
 
-## 6. Configuration
+## 8. Configuration
 
 `/etc/mouse_trap.conf`, INI format. **The daemon runs correctly with this file
 absent** — every value has a built-in default. Bad values produce a warning and
@@ -405,7 +536,7 @@ fall back; out-of-range values are clamped rather than rejected.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `path` | `/dev/input/by-id/usb-Logitech_USB_Receiver-if02-event-mouse` | Always a stable by-id path, never `eventN` |
+| `path` | a `/dev/input/by-id/...` mouse node | Always a stable by-id path, never `eventN` |
 | `reconnect_backoff_min_ms` | 500 | First retry delay after a disconnect |
 | `reconnect_backoff_max_ms` | 5000 | Backoff ceiling |
 
@@ -420,7 +551,7 @@ fall back; out-of-range values are clamped rather than rejected.
 | `debounce_seconds` | 2.0 | Minimum gap between captures |
 | `max_captures_per_hour` | 20 | Sliding-hour rate limit |
 | `max_capture_bytes` | 536870912 | Directory cap, oldest-first eviction |
-| `output_dir` | `/var/log/mouse_trap` | Captures and histogram live here |
+| `output_dir` | `/var/log/mouse_trap` | Captures and statistics live here |
 
 ### `[threshold]`
 
@@ -441,7 +572,7 @@ Ignored entirely in `learn` mode. See
 | `batch_window_ms` | 10.0 | Deliberate wait after wake before draining |
 | `batch_window_min_ms` | 1.0 | Adaptive lower bound |
 | `batch_window_max_ms` | 20.0 | Adaptive upper bound |
-| `kernel_buffer_events` | 128 | Measured with `calibrate` |
+| `kernel_buffer_events` | 128 | Measure it with `calibrate` |
 | `adaptive` | `true` | Whether the window adapts at all |
 
 ### `[games]`
@@ -460,20 +591,20 @@ Ignored entirely in `learn` mode. See
 | Key | Default | Meaning |
 |---|---|---|
 | `socket_path` | `/run/mouse_trap/control` | Must be under 108 bytes (kernel limit) |
-| `socket_group` | primary group of uid 1000 | Group allowed to trigger — **get this wrong and the key silently does nothing** |
+| `socket_group` | primary group of uid 1000 | Group allowed to trigger — **get this wrong and the hotkey silently does nothing** |
 
 ### `[logging]`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `histogram_flush_seconds` | 300 | How often stats are written to disk |
+| `histogram_flush_seconds` | 300 | How often statistics are written to disk |
 | `level` | `info` | `debug`, `info`, `warning`, `error` |
 
 ### Optional: automatic triggering
 
 Everything above works manually with no setup. If you also want jumps caught
 when you *don't* react in time, the daemon needs to know what your normal
-motion looks like before it can flag an outlier unattended.
+motion looks like before it can flag an outlier unattended (D8).
 
 Leave it running through a representative range of use — gaming flicks as well
 as desktop work — then:
@@ -489,11 +620,11 @@ mouse_trap reload
 nonzero limit. `mouse_trap status` shows `threshold : active` or `inert`, so
 confirm rather than assume.
 
-Histograms accumulate in both modes, so switching later loses nothing.
+Statistics accumulate in both modes, so switching later loses nothing.
 
 ---
 
-## 7. Output formats
+## 9. Protocol and digest formats
 
 ### The control protocol
 
@@ -509,8 +640,9 @@ mode 0660. One command per connection; the server replies and closes.
 | `RELOAD` | `OK` or `ERR <msg>` |
 | `PING` | `PONG` |
 
-Requests are capped at 4 KB with a short timeout, so a stuck or hostile client
-cannot stall the daemon. Malformed input is answered, never fatal.
+Unknown commands return `ERR unknown command`. Requests are capped at 4 KB with
+a short socket timeout, so a stuck or hostile client cannot stall the daemon.
+Malformed input is always answered, never fatal.
 
 ### The LLM digest
 
@@ -530,7 +662,7 @@ further explanation.
 
 ---
 
-## 8. Reading a capture
+## 10. Reading a capture
 
 Each capture is one JSON Lines file in `/var/log/mouse_trap/captures/`, named
 `YYYYMMDD-HHMMSS.mmm-{auto,manual}.jsonl`. JSON Lines means a file truncated by
@@ -568,9 +700,6 @@ a crash or a full disk is still readable up to its last complete line.
 `us` = CLOCK_REALTIME microseconds, `t` = type (`2` = `EV_REL`, `0` = `EV_SYN`),
 `c` = code (`0` = `REL_X`, `1` = `REL_Y`), `v` = value.
 
-Timestamps are CLOCK_REALTIME deliberately, so they line up directly with
-`journalctl`.
-
 ### By hand
 
 ```bash
@@ -581,34 +710,37 @@ tail -n +2 "$CAP" | jq -c 'select(.t==2 and (.v > 500 or .v < -500))'
 
 ---
 
-## 9. Safety properties
+## 11. Safety and non-goals
 
-These are structural, not conventions:
+These properties are structural, not conventions:
 
 | Property | How it is guaranteed |
 |---|---|
-| **Cannot break the mouse** | The device is opened read-only and `EVIOCGRAB` is never called. Even a crash cannot take the pointer with it |
+| **Cannot break the mouse** | The device is opened read-only and `EVIOCGRAB` is never called (D1). Even a crash cannot take the pointer with it |
 | **Never logs keystrokes** | The keyboard device is never opened. Only the configured mouse node is read |
 | **No network access, ever** | The systemd unit sets `PrivateNetwork=yes` and `RestrictAddressFamilies=AF_UNIX` |
-| **Cannot fill the disk** | Three independent guards: 2 s debounce, 20 captures/hour, 512 MB directory cap with oldest-first eviction |
-| **Zero cost during games** | The device fd is *closed*, not merely idle, removing the process from the kernel's per-event copy loop |
+| **Cannot fill the disk** | Three independent guards: a 2 s debounce, 20 captures/hour, and a 512 MB directory cap with oldest-first eviction |
+| **Zero cost during games** | The device fd is *closed*, not merely idle (D10) |
 | **Never exits on device loss** | Disconnects are logged and retried with backoff, indefinitely |
-| **No dependencies** | Python standard library only. Test tools live in a venv and never reach the daemon's path |
+| **No dependencies** | Python standard library only. Test tools live in a venv and never reach the daemon's runtime path |
 
 Additional systemd hardening: `ProtectHome=read-only`, `PrivateTmp=yes`,
 `NoNewPrivileges=yes`, `ProtectKernelModules=yes`. `PrivateDevices` is
 deliberately **not** set — it would hide `/dev/input`.
 
+**Non-goals.** It is not a fix; mitigation is separately scoped. It is not a
+general input logger — it records relative motion for jump analysis only. It is
+not a performance tool.
+
 ---
 
-## 10. Performance
-
-Measured on the target machine:
+## 12. Performance
 
 | Measurement | Result |
 |---|---|
-| `/proc/*/comm` scan (493 entries) | 1.32 ms |
+| `/proc/*/comm` scan (~500 entries) | 1.32 ms |
 | `array('i')` stride-6 slicing, 3000 events | 0.035 ms (0.004% of a core) |
+| Per-event `struct.unpack_from` loop, 3000 events | 0.339 ms — 9.7× slower, which is why slices are used |
 | `poll()`+`read()` syscall pair | 0.45 µs |
 | `sleep()` overshoot at 5/10/20 ms | mean 0.06 ms, max 0.073 ms |
 | Kernel evdev buffer | 128 events ≈ 42.7 ms (measured) |
@@ -622,18 +754,12 @@ batch window (10 ms) + sleep overshoot (0.06 ms) + scheduling  <  42.7 ms
 ```
 
 Targets: **≤0.1% of one core** during active mouse use, **≤0.05%** while
-paused, effectively zero while the mouse is still. The ring buffer is a 25 MB
-preallocation locked against swap with `mlockall` (failure is a warning, never
-fatal).
-
-The daemon runs at `Nice=0` deliberately. A positive nice value would directly
-worsen wakeup latency — the exact risk that matters — and at ~0.05% CPU it
-would buy nothing. `IOSchedulingClass=idle` is used instead, since disk writes
-are rare and off the hot path.
+paused, and effectively zero while the mouse is still. The ring buffer is a
+25 MB preallocation locked against swap.
 
 ---
 
-## 11. Installation and files
+## 13. Installation and files
 
 ```bash
 sudo ./install.sh              # full install
@@ -643,9 +769,8 @@ sudo ./uninstall.sh            # remove (add --purge-data to delete captures)
 
 `install.sh` is the **only** privileged step, and it is idempotent. It never
 overwrites an existing `/etc/mouse_trap.conf` (it writes `.new` and shows a
-diff), backs up `kglobalshortcutsrc` before touching it, and refuses to
-continue if the control-socket group does not match the desktop user's primary
-group.
+diff), backs up any shortcuts file before touching it, and refuses to continue
+if the control-socket group does not match the desktop user's primary group.
 
 | Path | Contents |
 |---|---|
@@ -657,14 +782,27 @@ group.
 | `/var/log/mouse_trap/captures/` | Captures |
 | `/var/log/mouse_trap/histogram.json` | Long-run statistics |
 | `/run/mouse_trap/control` | Control socket (systemd-managed) |
-| `~/.local/share/applications/mouse_trap-trigger.desktop` | Trigger entry |
 
 `mouse_trap --version` prints the path it is running from, so a stale install
 shadowing a working tree is visible at a glance.
 
+### The trigger hotkey
+
+The installer wires up KDE Plasma automatically. On **Plasma 6 Wayland the
+global-shortcut server lives inside KWin**, and KWin reads its shortcut config
+only at startup — so a freshly written binding needs either a re-login or the
+GUI route, which takes effect immediately:
+
+> System Settings → Keyboard → Shortcuts → Add Command
+> Command: `/usr/local/bin/mouse_trap trigger`
+> Shortcut: `Pause`
+
+On other desktops, bind `mouse_trap trigger` to a key however that desktop
+does it. A single unmodified key is strongly preferred (D12).
+
 ---
 
-## 12. Troubleshooting
+## 14. Troubleshooting
 
 ### The trigger key does nothing
 
@@ -674,19 +812,11 @@ First isolate which half is broken:
 mouse_trap trigger "test"      # OK <id> means the daemon and socket are fine
 ```
 
-If that works, the problem is the desktop shortcut, not `mouse_trap`.
+If that works, the problem is the desktop shortcut, not `mouse_trap` — see
+[the hotkey notes above](#the-trigger-hotkey).
 
-**On Plasma 6 Wayland the global-shortcut server lives inside KWin**, and KWin
-reads `kglobalshortcutsrc` only at startup. `plasma-kglobalaccel.service` is
-inactive by design — restarting it does nothing. So either log out and back in,
-or bind it through the GUI, which takes effect immediately:
-
-> System Settings → Keyboard → Shortcuts → Add Command
-> Command: `/usr/local/bin/mouse_trap trigger`
-> Shortcut: `Pause`
-
-If `mouse_trap trigger` reports **permission denied**, the socket group is
-wrong — see `socket_group` in `[control]`.
+If it reports **permission denied**, the socket group is wrong; see
+`socket_group` in `[control]`.
 
 ### `mouse_trap check` says the newest capture is hours old
 
@@ -701,8 +831,8 @@ configured, halve `batch_window_ms`.
 ### It pauses when no game is running
 
 The exclusion list is matching something it shouldn't. Run `sudo mouse_trap
-scan` and check what it classified. `mouse_trap status` shows coverage %, so a
-low coverage with no game running is this bug.
+scan` and check what it classified. `mouse_trap status` reports coverage %, so
+a low coverage with no game running is this bug.
 
 ### The daemon will not start
 
@@ -716,20 +846,42 @@ the kernel's `sockaddr_un` limit.
 
 ---
 
-## 13. Development
+## 15. Development
 
 ```bash
 ./run_tests.sh                 # unit tests + branch coverage, no root needed
 ```
 
-580 tests, 100% statement and branch coverage on every module. No unit test
-touches real hardware, real privilege, or real time — the event source, clock,
-process scanner, output directory and control transport are all injected.
+100% statement and branch coverage on every module. No unit test touches real
+hardware, real privilege, or real time.
 
 ```bash
 # integration tests: creates a real uinput virtual mouse
 sudo PYTHONPATH=src .venv/bin/python -m pytest tests/integration -m integration -v
 ```
+
+### Testability seams
+
+High branch coverage requires designing for it up front; retrofitting fails.
+Everything below is injected, never called directly from logic:
+
+| Seam | Why |
+|---|---|
+| `EventSource` | Abstracts the evdev fd. Tests feed synthetic byte streams — no hardware, no root. Simulates normal motion, a jump, `SYN_DROPPED`, partial reads, `ENODEV` mid-read, device absent at start, and reconnect |
+| `Clock` | Injectable `monotonic()`, `realtime()`, `sleep()`. Makes debounce, rate limiting, scan intervals and adaptive-window behaviour deterministic. **No unit test ever really sleeps** |
+| `ProcessScanner` | Points at a fake `/proc` tree in a tmpdir, so classification rules are tested exhaustively without launching games |
+| Output directory | Captures, statistics and rotation all under a tmpdir |
+| Control transport | The protocol is tested over a socketpair without binding a real path |
+
+The pure logic — ring buffer wrap and snapshots, stride-6 decoding,
+`SYN_DROPPED` resync, adaptive window bounds, histogram bucketing, percentiles,
+game classification precedence, config clamping, protocol dispatch, capture
+gating and rotation, coverage accounting — is all free of I/O and tested
+directly.
+
+Property-based tests run under `hypothesis` if it is present in the dev venv,
+and are skipped cleanly if not; hand-written randomized equivalents with a
+fixed seed cover the same invariants either way.
 
 ### Layout
 
@@ -743,7 +895,7 @@ src/mouse_trap/
   clock.py      injectable time         report.py     analysis and rendering
 ```
 
-The 23 `# pragma: no cover` exclusions are: ten abstract interface stubs, the
-`__main__` entry point, the signal handler, the one real libc load, and seven
-defensive branches unreachable without a backwards monotonic clock, a
-post-2038 timestamp, an EINTR race, or a failing `close()`.
+The `# pragma: no cover` exclusions are limited to abstract interface stubs,
+the `__main__` entry point, the signal handler, the one real libc load, and a
+handful of defensive branches unreachable without a backwards monotonic clock,
+a post-2038 timestamp, an EINTR race, or a failing `close()`.

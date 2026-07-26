@@ -1,4 +1,4 @@
-"""Capture serialization, debounce, rate limiting and rotation (design §6.6).
+"""Capture serialization, debounce, rate limiting and rotation (DOCUMENTATION.md §10).
 
 A capture is one JSON Lines file: line 1 is the header (context, trigger,
 daemon self-stats), every subsequent line is one decoded evdev event.  That
@@ -57,7 +57,7 @@ class CaptureWriter:
     # -- gating -------------------------------------------------------------
 
     def check(self) -> CaptureDecision:
-        """Debounce then hourly rate limit (§6.6)."""
+        """Debounce then hourly rate limit (DOCUMENTATION.md §10)."""
         now = self.clock.monotonic()
         debounce = self.config.capture.debounce_seconds
         if self._last_capture_mono is not None and \
@@ -282,7 +282,7 @@ def iter_event_lines(raw_events: bytes):
     """Yield one compact JSON object per event.
 
     Decoding happens here and nowhere else in the pipeline -- steady state
-    stores raw bytes verbatim (§6.3).
+    stores raw bytes verbatim (DOCUMENTATION.md §4).
     """
     arr = array("i")
     whole = len(raw_events) - (len(raw_events) % 24)
@@ -300,7 +300,7 @@ def iter_event_lines(raw_events: bytes):
 
 
 # --------------------------------------------------------------------------
-# system context (§6.6) -- each piece is best-effort and independently failable
+# system context -- each piece is best-effort and independently failable
 # --------------------------------------------------------------------------
 
 def read_kernel_log(limit: int = 200, runner=None) -> list[str]:
@@ -319,7 +319,7 @@ def read_kernel_log(limit: int = 200, runner=None) -> list[str]:
 
 def read_usb_state(usb_path: str = "/sys/bus/usb/devices/5-2.1.2",
                    opener=open) -> dict:
-    """USB link state for the receiver (§6.6).  Missing files are reported,
+    """USB link state for the receiver.  Missing files are reported,
     not raised -- the receiver may be unplugged at capture time."""
     out: dict = {"path": usb_path}
     for key in ("power/control", "power/runtime_status", "speed"):
