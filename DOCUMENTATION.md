@@ -79,12 +79,33 @@ costs minutes and can save days.
 
 Two more worth knowing:
 
-**Pointer acceleration masks or amplifies the fault.** With a flat acceleration
-profile, one corrupt delta maps roughly 1:1 to pixels with nothing absorbing
-it. Windows' default acceleration curve partially swallows the same bad report
-— which is why identical hardware can misbehave on Linux and appear fine on
-Windows. That difference is a clue about *damping*, not about which OS is
-buggy.
+**Pointer acceleration transforms the fault -- measure yours, don't assume.**
+What the kernel receives is not what lands on screen. Two profiles behave
+oppositely:
+
+- **Flat** applies one constant multiplier. A corrupt delta passes through
+  roughly 1:1, undamped but also unamplified.
+- **Adaptive** scales with speed. Slow movement is scaled *down*, fast movement
+  *up*. A corrupt delta arrives looking like extremely fast motion, which is
+  precisely the regime where the curve multiplies hardest -- so acceleration
+  makes the jump bigger, not smaller.
+
+A measured example, from `mouse_trap layer2` on an adaptive profile: an
+unaccelerated delta of 1.0 emerged as 0.30 when barely moving and 1.66 when
+moving quickly, and 2.0 emerged as 3.88 -- a plateau near 2x. On that machine a
+corrupt report would land roughly twice as far as the device claimed.
+
+This also disposes of a tempting explanation for a fault that appears on one OS
+and not another: "the other OS has an acceleration curve that swallows it".
+Most desktops accelerate by default, so a difference in symptom severity across
+operating systems is more likely to come from something physical -- where the
+receiver is plugged in, which USB controller it shares -- than from damping.
+
+Do not take the configured profile on trust. Desktop settings encode it as an
+integer whose meaning is not obvious, and the observable behaviour is the
+authority: run `sudo mouse_trap layer2` and compare the accelerated and
+unaccelerated columns. A ratio that changes with speed is adaptive; a constant
+ratio is flat.
 
 **Where the receiver is plugged in matters.** A wireless receiver buried in a
 hub or a dock sits next to USB 3.0 signalling, which emits broadband noise in

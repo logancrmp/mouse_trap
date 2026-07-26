@@ -65,14 +65,22 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
 
 ## P4 — evdev units → logical pixels
 
-- **Assumed:** unknown. Flat acceleration profile and a 1.25 display scale mean
-  the constant is probably simple, but it has not been measured.
-- **Only matters for:** the deferred Layer 3 ratio test (DOCUMENTATION.md §6), which
-  compares compositor cursor displacement against Σ(evdev deltas).
-- **How to resolve:** one calibrated move — sum `dx` over a slow drag and
-  compare against the `workspace.cursorPos` delta.
-- **If wrong:** no effect on Phase 1. The primary discriminator (absurd delta
-  present or absent) needs no unit conversion.
+- **Assumed:** a single constant, on the reasoning that a flat acceleration
+  profile plus a fixed display scale makes the mapping linear.
+- **Now known to be more complicated.** Measurement with `mouse_trap layer2`
+  shows an adaptive profile in use: the same unaccelerated delta emerges as
+  0.30 at low speed and close to 2x at high speed. There is therefore **no
+  single evdev-units-to-pixels constant** -- the mapping is a function of
+  speed.
+- **Consequence for Layer 3:** the ratio test (cursor displacement against
+  the summed evdev deltas) cannot use one scalar. It needs either the
+  post-acceleration figures from Layer 2, which already carry the
+  transformation, or a calibration curve rather than a calibration constant.
+  Layer 2 makes the scalar largely unnecessary: comparing cursor displacement
+  against libinput's accelerated output is an apples-to-apples comparison,
+  where comparing it against raw evdev is not.
+- **If wrong:** no effect on Layer 1 or Layer 2. The primary discriminator
+  (absurd delta present or absent) needs no unit conversion at all.
 
 ## P6 — KWin QML `file://` XHR permitted
 
