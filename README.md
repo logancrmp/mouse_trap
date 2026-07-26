@@ -68,7 +68,7 @@ mouse motion recorded in that same capture, seconds earlier.
 | `mouse_trap reload` | Re-read the config |
 | `mouse_trap report` | Long-run statistics (optional) |
 
-Root-only: `daemon`, `scan`, `calibrate`.
+Root-only: `daemon`, `scan`, `calibrate`, `layer2`.
 
 ## Verdicts
 
@@ -76,6 +76,7 @@ Root-only: `daemon`, `scan`, `calibrate`.
 |---|---|
 | **HARDWARE / RF** | A huge delta reached the kernel. It's the mouse or the link. |
 | **SOFTWARE** | Nothing big arrived. Something above the kernel moved the pointer. |
+| **ACCELERATION** | The kernel saw nothing big, but libinput did — introduced in between. Needs Layer 2 on. |
 | **INCONCLUSIVE** | Can't tell — usually a hard flick, or coverage was lost. |
 | **NO DATA** | No motion recorded. Check `mouse_trap status`. |
 
@@ -85,6 +86,10 @@ Root-only: `daemon`, `scan`, `calibrate`.
 - Pauses itself while a game is running, and closes the device entirely so it
   costs nothing during play.
 - ~0.05% of one CPU core. Captures capped at 512 MB total.
+- A second layer can watch the *post-acceleration* stream and tell an
+  acceleration/driver fault apart from a compositor fault. It is off by
+  default; `sudo mouse_trap layer2` checks it works, then set
+  `[libinput] enabled = true`.
 - Before blaming the hardware, rule out the cheap causes first —
   [DOCUMENTATION.md §2](DOCUMENTATION.md#2-before-you-suspect-the-hardware)
   lists them and how to check each.
@@ -95,7 +100,7 @@ Root-only: `daemon`, `scan`, `calibrate`.
 ./run_tests.sh
 ```
 
-580 tests, 100% branch coverage, no root or hardware needed.
+669 tests, 100% branch coverage, no root or hardware needed.
 
 Full reference in [DOCUMENTATION.md](DOCUMENTATION.md). Unconfirmed
 assumptions in [PLACEHOLDERS.md](PLACEHOLDERS.md).

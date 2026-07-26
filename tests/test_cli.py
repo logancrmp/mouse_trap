@@ -776,3 +776,144 @@ def test_calibrate_marks_nothing_when_there_is_no_clean_read(streams, conf_file)
     cfg = load_cfg(conf_file)
     run_calibrate(cfg, streams, [(9, True)] * 5, max_stall=0.05, rounds=1)
     assert "largest clean read" not in streams.stdout
+
+
+# -- layer2 verification command --------------------------------------------
+
+class FakeMonitor:
+    def __init__(self, events=(), lines_seen=None, fail=False):
+        from mouse_trap.libinput import AccelEvent  # noqa: F401
+        self._events = list(events)
+        self.events = list(events)
+        self.lines_seen = (len(events) if lines_seen is None else lines_seen)
+        self.started = False
+        self.stopped = False
+        self.fail = fail
+        self.drains = 0
+
+    def start(self):
+        if self.fail:
+            from mouse_trap.libinput import LibinputUnavailable
+            raise LibinputUnavailable("libinput not found")
+        self.started = True
+
+    def drain(self):
+        self.drains += 1
+        return 0
+
+    def stop(self):
+        self.stopped = True
+
+    def stats(self):
+        return {"lines_seen": self.lines_seen,
+                "lines_parsed": len(self._events),
+                "lines_unparsed": self.lines_seen - len(self._events)}
+
+
+def accel_events(specs):
+    from mouse_trap.libinput import AccelEvent
+    return [(0.0, AccelEvent(offset=o, dx=dx, dy=dy, ux=ux, uy=uy))
+            for (o, dx, dy, ux, uy) in specs]
+
+
+def layer2_args(**kwargs):
+    params = dict(seconds=0.3, raw=False)
+    params.update(kwargs)
+    return type("Args", (), params)()
+
+
+def test_layer2_reports_a_working_parser(streams, conf_file):
+    from mouse_trap import config as cm
+    cfg = cm.load(conf_file)
+    monitor = FakeMonitor(accel_events([(1.0, 0.36, 0.0, 1.0, 0.0),
+                                        (1.001, -28.4, -17.2, -29.0, -18.0)]))
+    code = cli.cmd_layer2(layer2_args(), cfg, out=streams.out, err=streams.err,
+                          monitor=monitor, sleeper=lambda s: None)
+    assert code == 0
+    assert "Layer 2 works on this machine (2 motion events parsed)" in streams.stdout
+    assert "enabled = true" in streams.stdout
+    assert monitor.started and monitor.stopped
+    assert monitor.drains > 0
+
+
+def test_layer2_warns_when_unaccelerated_values_are_missing(streams, conf_file):
+    from mouse_trap import config as cm
+    cfg = cm.load(conf_file)
+    monitor = FakeMonitor(accel_events([(1.0, 1.0, 2.0, None, None)]))
+    cli.cmd_layer2(layer2_args(), cfg, out=streams.out, err=streams.err,
+                   monitor=monitor, sleeper=lambda s: None)
+    assert "does not report unaccelerated values" in streams.stdout
+
+
+def test_layer2_when_the_mouse_never_moved(streams, conf_file):
+    from mouse_trap import config as cm
+    cfg = cm.load(conf_file)
+    code = cli.cmd_layer2(layer2_args(), cm.load(conf_file), out=streams.out,
+                          err=streams.err, monitor=FakeMonitor([], lines_seen=0),
+                          sleeper=lambda s: None)
+    assert code == 1
+    assert "No output at all" in streams.stderr
+
+
+def test_layer2_when_output_exists_but_nothing_parses(streams, conf_file):
+    """The failure that matters: a libinput whose format we do not understand."""
+    from mouse_trap import config as cm
+    code = cli.cmd_layer2(layer2_args(), cm.load(conf_file), out=streams.out,
+                          err=streams.err, monitor=FakeMonitor([], lines_seen=40),
+                          sleeper=lambda s: None)
+    assert code == 1
+    assert "no line parsed as pointer motion" in streams.stderr
+    assert "--raw" in streams.stderr
+
+
+def test_layer2_raw_flag(streams, conf_file):
+    from mouse_trap import config as cm
+    monitor = FakeMonitor(accel_events([(1.0, 1.0, 2.0, 1.0, 2.0)]))
+    cli.cmd_layer2(layer2_args(raw=True), cm.load(conf_file), out=streams.out,
+                   err=streams.err, monitor=monitor, sleeper=lambda s: None)
+    assert "--raw" in streams.stdout
+
+
+def test_layer2_when_the_monitor_will_not_start(streams, conf_file):
+    from mouse_trap import config as cm
+    code = cli.cmd_layer2(layer2_args(), cm.load(conf_file), out=streams.out,
+                          err=streams.err, monitor=FakeMonitor(fail=True),
+                          sleeper=lambda s: None)
+    assert code == 2
+    assert "libinput not found" in streams.stderr
+
+
+def test_layer2_without_libinput_installed(streams, tmp_path, monkeypatch):
+    from mouse_trap import config as cm
+    path = tmp_path / "c.conf"
+    path.write_text("[libinput]\nbinary = definitely-not-real\n")
+    code = cli.cmd_layer2(layer2_args(), cm.load(str(path)), out=streams.out,
+                          err=streams.err, sleeper=lambda s: None)
+    assert code == 2
+    assert "not found" in streams.stderr
+    assert "libinput-utils" in streams.stderr
+
+
+def test_layer2_builds_a_real_monitor_when_none_is_injected(streams, tmp_path,
+                                                            monkeypatch):
+    """The production path: libinput present, monitor constructed from config."""
+    from mouse_trap import config as cm
+    from mouse_trap import libinput as li
+
+    built = {}
+
+    class RecordingMonitor(FakeMonitor):
+        def __init__(self, device_path, clock, binary="libinput"):
+            super().__init__(accel_events([(1.0, 1.0, 2.0, 1.0, 2.0)]))
+            built["device"] = device_path
+            built["binary"] = binary
+
+    monkeypatch.setattr(li, "is_available", lambda binary: True)
+    monkeypatch.setattr(li, "LibinputMonitor", RecordingMonitor)
+    path = tmp_path / "c.conf"
+    path.write_text("[device]\npath = /dev/input/by-id/test-mouse\n")
+    code = cli.cmd_layer2(layer2_args(), cm.load(str(path)), out=streams.out,
+                          err=streams.err, sleeper=lambda s: None)
+    assert code == 0
+    assert built["device"] == "/dev/input/by-id/test-mouse"
+    assert built["binary"] == "libinput"

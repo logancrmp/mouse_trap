@@ -14,6 +14,7 @@ The everyday path is three steps and needs no calibration or learn period:
     status     user  send STATUS and pretty-print
     reload     user  re-read the config without restarting
     report     user  render histogram.json + recommended thresholds
+    layer2     root  verify Layer 2 against the local libinput build
     scan       root  one-shot game classification dump
     calibrate  root  measure the real kernel evdev buffer size (resolves P1)
     pause/resume  user  manual override for testing
@@ -104,6 +105,13 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true")
 
     sub.add_parser("reload", help="re-read the config without restarting")
+
+    layer2 = sub.add_parser(
+        "layer2", help="verify Layer 2 parses this machine's libinput output")
+    layer2.add_argument("--seconds", type=float, default=3.0,
+                        help="how long to sample (default: %(default)s)")
+    layer2.add_argument("--raw", action="store_true",
+                        help="also print the raw lines, to debug the parser")
 
     report = sub.add_parser("report", help="render the learn-mode histogram")
     report.add_argument("--safety", type=float, default=2.0,
@@ -374,6 +382,88 @@ def cmd_reload(args, cfg, out=sys.stdout, err=sys.stderr) -> int:
     return code
 
 
+def cmd_layer2(args, cfg, out=sys.stdout, err=sys.stderr,
+               monitor=None, sleeper=time.sleep) -> int:
+    """Confirm Layer 2 works against the locally installed libinput.
+
+    The output format of `libinput debug-events` has shifted across releases,
+    so the parser is deliberately tolerant -- and deliberately verifiable,
+    rather than trusted.
+    """
+    from .clock import Clock
+    from .libinput import LibinputMonitor, LibinputUnavailable, is_available
+
+    if monitor is None:
+        if not is_available(cfg.libinput.binary):
+            print(f"mouse_trap layer2: {cfg.libinput.binary} not found. "
+                  f"Install libinput-utils (Fedora) or libinput-tools (Debian).",
+                  file=err)
+            return 2
+        monitor = LibinputMonitor(cfg.device.path, Clock(),
+                                  binary=cfg.libinput.binary)
+    try:
+        monitor.start()
+    except LibinputUnavailable as exc:
+        print(f"mouse_trap layer2: {exc}", file=err)
+        return 2
+
+    print(f"Sampling libinput for {args.seconds:.1f} s -- move the mouse now.",
+          file=out)
+    deadline_steps = max(1, int(args.seconds / 0.1))
+    for _ in range(deadline_steps):
+        sleeper(0.1)
+        monitor.drain()
+    stats = monitor.stats()
+    events = list(monitor.events)
+    monitor.stop()
+
+    print("", file=out)
+    print(f"  lines seen     : {stats['lines_seen']}", file=out)
+    print(f"  parsed as motion: {stats['lines_parsed']}", file=out)
+    print(f"  not motion      : {stats['lines_unparsed']}", file=out)
+
+    if not events:
+        print("", file=out)
+        if stats["lines_seen"] == 0:
+            print("  No output at all. Either the mouse was not moved, or "
+                  "libinput could not open the device (it needs root).",
+                  file=err)
+        else:
+            print("  libinput produced output but no line parsed as pointer "
+                  "motion. Re-run with --raw and note a few sample lines: "
+                  "the output format varies between libinput releases.",
+                  file=err)
+        return 1
+
+    print("", file=out)
+    print("  sample of parsed motion (accelerated -> what the compositor acts on):",
+          file=out)
+    print(f"    {'offset':>10} {'dx':>9} {'dy':>9} {'unaccel dx':>11} "
+          f"{'unaccel dy':>11}", file=out)
+    for _stamp, ev in events[:8]:
+        ux = "-" if ev.ux is None else f"{ev.ux:.2f}"
+        uy = "-" if ev.uy is None else f"{ev.uy:.2f}"
+        print(f"    {ev.offset:>9.3f}s {ev.dx:>9.2f} {ev.dy:>9.2f} "
+              f"{ux:>11} {uy:>11}", file=out)
+    if args.raw:
+        print("", file=out)
+        print("  (--raw) the parser matched these; if any look wrong, that is "
+              "the bug", file=out)
+
+    unaccel = sum(1 for _s, e in events if e.ux is not None)
+    print("", file=out)
+    if unaccel == 0:
+        print("  NOTE: this libinput does not report unaccelerated values, "
+              "so Layer 2 can compare against evdev but cannot measure "
+              "amplification directly.", file=out)
+    print(f"  Layer 2 works on this machine ({len(events)} motion events "
+          f"parsed).", file=out)
+    print("  Enable it with:  [libinput] enabled = true   in "
+          f"{cfg.source_path or '/etc/mouse_trap.conf'}", file=out)
+    print("  then:  mouse_trap reload", file=out)
+    return 0
+
+
 def cmd_scan(args, cfg, out=sys.stdout, err=sys.stderr) -> int:
     from .games import ProcessScanner
 
@@ -520,6 +610,7 @@ COMMANDS = {
     "show": cmd_show,
     "list": cmd_list,
     "reload": cmd_reload,
+    "layer2": cmd_layer2,
     "report": cmd_report,
     "scan": cmd_scan,
     "calibrate": cmd_calibrate,

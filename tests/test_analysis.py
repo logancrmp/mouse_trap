@@ -465,3 +465,157 @@ def test_check_without_a_note_or_a_trigger_time():
     assert "Your note" not in text
     assert "from your key press" not in text
     assert "peak displacement" in text
+
+
+# -- Layer 2: post-acceleration ---------------------------------------------
+
+def accel(dx, dy, us=None, ux=None, uy=None):
+    entry = {"li": 1, "us": us if us is not None else TRIGGER_US, "dx": dx, "dy": dy}
+    if ux is not None:
+        entry["ux"], entry["uy"] = ux, uy
+    return entry
+
+
+def test_split_layers_separates_the_two_streams():
+    events = motion_events([(1, 1)]) + [accel(2.0, 0.0)]
+    layer1, layer2 = rp.split_layers(events)
+    assert len(layer1) == 3 and len(layer2) == 1
+
+
+def test_layer1_analysis_ignores_layer2_records():
+    """A Layer 1 reader must not mistake libinput entries for evdev events."""
+    quiet = motion_events([(5, 5)] * 50)
+    with_l2 = quiet + [accel(1.0, 1.0)]
+    assert (rp.analyze_capture(header(), quiet)["motion_reports"]
+            == rp.analyze_capture(header(), with_l2)["motion_reports"])
+
+
+def test_analyze_layer2_when_absent():
+    assert rp.analyze_layer2([], 300) == {"available": False}
+
+
+def test_analyze_layer2_finds_the_peak():
+    entries = [accel(1.0, 0.0), accel(-30.0, -40.0), accel(2.0, 0.0)]
+    result = rp.analyze_layer2(entries, jump_floor=300)
+    assert result["available"] is True
+    assert result["peak_displacement"] == 50.0
+    assert (result["peak_dx"], result["peak_dy"]) == (-30.0, -40.0)
+    assert result["exceeds_floor"] is False
+
+
+def test_analyze_layer2_measures_amplification():
+    """Flat acceleration should track 1:1; a large ratio is the finding."""
+    entries = [accel(1.0, 0.0, ux=1.0, uy=0.0),
+               accel(600.0, 0.0, ux=6.0, uy=0.0)]
+    result = rp.analyze_layer2(entries, jump_floor=300)
+    assert result["exceeds_floor"] is True
+    assert result["peak_unaccelerated"] == 6.0
+    assert result["amplification"] == 100.0
+
+
+def test_analyze_layer2_without_unaccelerated_values():
+    result = rp.analyze_layer2([accel(500.0, 0.0)], jump_floor=300)
+    assert "amplification" not in result
+    assert "peak_unaccelerated" not in result
+
+
+def test_acceleration_verdict_when_the_kernel_saw_nothing_but_libinput_did():
+    """The specific answer Layer 2 exists to give."""
+    events = motion_events([(5, 5)] * 100) + [
+        accel(1.0, 0.0, ux=1.0, uy=0.0),
+        accel(-900.0, -600.0, ux=-9.0, uy=-6.0),
+    ]
+    analysis = rp.analyze_capture(header(), events)
+    assert analysis["verdict"] == rp.VERDICT_ACCELERATION
+    assert "between evdev and the compositor" in analysis["detail"]
+    assert "amplification" in analysis["detail"]
+
+
+def test_hardware_verdict_still_wins_over_layer2():
+    """If the kernel received the jump, Layer 2 does not change the answer."""
+    events = motion_events([(4, 3)] * 200 + [(-28000, -17000)]) + [
+        accel(-9000.0, -6000.0)]
+    assert rp.analyze_capture(header(), events)["verdict"] == rp.VERDICT_HARDWARE
+
+
+def test_software_verdict_is_narrowed_when_layer2_agrees():
+    events = motion_events([(5, 5)] * 100) + [accel(6.0, 6.0)]
+    analysis = rp.analyze_capture(header(), events)
+    assert analysis["verdict"] == rp.VERDICT_SOFTWARE
+    assert "acceleration path is ruled out" in analysis["detail"]
+    assert "compositor is the remaining suspect" in analysis["detail"]
+
+
+def test_software_verdict_says_so_when_layer2_was_not_recording():
+    analysis = rp.analyze_capture(header(), motion_events([(5, 5)] * 100))
+    assert analysis["verdict"] == rp.VERDICT_SOFTWARE
+    assert "Layer 2 was not recording" in analysis["detail"]
+    assert "enable" in analysis["detail"]
+
+
+def test_syn_dropped_still_outranks_a_layer2_finding():
+    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0)]
+    analysis = rp.analyze_capture(header(self_stats={"syn_dropped": 1}), events)
+    assert analysis["verdict"] == rp.VERDICT_INCONCLUSIVE
+
+
+def test_render_capture_shows_the_layer2_block():
+    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0, ux=-9.0, uy=0.0)]
+    text = rp.render_capture(header(), events)
+    assert "layer 2 (post-acceleration)" in text
+    assert "unaccelerated at peak" in text
+    assert "100.0x amplification" in text
+
+
+def test_render_capture_omits_layer2_when_absent():
+    assert "layer 2 (post-acceleration)" not in rp.render_capture(
+        header(), motion_events([(5, 5)] * 20))
+
+
+def test_check_shows_layer2_and_its_next_steps():
+    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0, ux=-9.0, uy=0.0)]
+    text = check_text(events)
+    assert "ACCELERATION / DRIVER" in text
+    assert "Layer 2 (post-acceleration)" in text
+    assert "amplification" in text
+    assert "acceleration profile" in text
+
+
+def test_check_omits_the_layer2_block_when_absent():
+    assert "Layer 2 (post-acceleration)" not in check_text(
+        motion_events([(5, 5)] * 20))
+
+
+def test_digest_carries_the_layer2_finding():
+    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0)]
+    analysis = rp.analyze_capture(header(), events)
+    digest = rp.build_digest(analysis, header())
+    assert digest["layer2_post_acceleration"]["peak_displacement"] == 900.0
+    assert "after pointer acceleration" in digest["briefing"]
+
+
+def test_analyze_layer2_with_a_single_event_has_no_baseline():
+    result = rp.analyze_layer2([accel(10.0, 0.0)], jump_floor=300)
+    assert result["events"] == 1
+    assert result["p99"] == 0.0
+
+
+def test_analyze_layer2_ignores_a_zero_unaccelerated_peak():
+    """A zero unaccelerated value cannot yield a meaningful ratio."""
+    result = rp.analyze_layer2([accel(500.0, 0.0, ux=0.0, uy=0.0)], jump_floor=300)
+    assert result["peak_unaccelerated"] == 0.0
+    assert "amplification" not in result
+
+
+def test_render_capture_layer2_without_unaccelerated_values():
+    events = motion_events([(5, 5)] * 20) + [accel(-900.0, 0.0)]
+    text = rp.render_capture(header(), events)
+    assert "layer 2 (post-acceleration)" in text
+    assert "unaccelerated at peak" not in text
+
+
+def test_check_layer2_without_amplification():
+    events = motion_events([(5, 5)] * 20) + [accel(-900.0, 0.0)]
+    text = check_text(events)
+    assert "peak toward compositor" in text
+    assert "amplification" not in text

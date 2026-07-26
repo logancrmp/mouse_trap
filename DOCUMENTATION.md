@@ -158,6 +158,7 @@ The inter-report gap before the spike separates two different faults:
 | **HARDWARE / RF** | Peak ≥ floor **and** ≥ ratio × p99, with no coverage loss |
 | **SOFTWARE** | Peak below the floor — nothing large reached the kernel |
 | **INCONCLUSIVE** | Peak above the floor but not an outlier (a hard flick), **or** any `SYN_DROPPED` in the run |
+| **ACCELERATION / DRIVER** | Layer 2 only: nothing large reached the kernel, but libinput emitted something large toward the compositor |
 | **NO DATA** | No motion reports in the window at all |
 
 `SYN_DROPPED` forces INCONCLUSIVE deliberately: if the kernel overwrote events
@@ -366,13 +367,45 @@ Reads the kernel's evdev stream directly: relative deltas exactly as the driver
 produced them, before the compositor sees anything. Answers the primary
 question on its own. Everything else in this document describes Layer 1.
 
-### Layer 2 — libinput, post-acceleration (not built)
+### Layer 2 — libinput, post-acceleration (built, off by default)
 
-`libinput debug-events` shows deltas *after* pointer acceleration, i.e. between
-evdev and the compositor. Comparing raw evdev against accelerated output would
-catch acceleration or driver misbehaviour — a fault invisible to Layer 1
-because the corruption happens downstream of it. It is read-only by default, so
-it is safe; it would run as a managed subprocess, killed on pause.
+`libinput debug-events` shows deltas *after* pointer acceleration — what the
+compositor is about to act on. Comparing that against raw evdev catches a fault
+Layer 1 is structurally blind to: motion manufactured *downstream* of the
+kernel, in acceleration or the driver stack.
+
+That turns the vaguest verdict into a specific one. Without Layer 2, a capture
+with no large evdev delta can only say "something above the kernel warped the
+pointer". With it, the answer splits in two:
+
+| Layer 1 | Layer 2 | Verdict |
+|---|---|---|
+| no large delta | large delta | **ACCELERATION / DRIVER** — introduced between the two |
+| no large delta | no large delta | **SOFTWARE**, and now narrowed to the compositor |
+
+It also reports libinput's *unaccelerated* figures where the build provides
+them, so an accelerated spike against a small unaccelerated one is identifiable
+as amplification rather than a bad report.
+
+**Safety.** `debug-events` without `--grab` only observes, and `--device`
+restricts it to the configured mouse, so the keyboard is never opened — the
+same guarantee Layer 1 makes. It runs as a managed subprocess: if it dies, is
+missing, or emits something unparseable, Layer 1 continues unaffected and
+Layer 2 reports itself unavailable.
+
+**Why it is off by default.** It opens a second client on the same evdev node
+and parses a line of text per motion event, which costs meaningfully more than
+Layer 1's ~0.05% of a core. Turn it on when a capture comes back SOFTWARE.
+
+```bash
+sudo mouse_trap layer2      # verify the parser against your libinput build
+# then set [libinput] enabled = true and:
+mouse_trap reload
+```
+
+`mouse_trap layer2` exists because `debug-events` output has shifted across
+libinput releases. The parser is deliberately tolerant, and deliberately
+verifiable rather than trusted.
 
 ### Layer 3 — compositor cursor position (not built)
 
@@ -503,6 +536,17 @@ p99.9, `--path` to read a specific histogram file.
 
 Runs the daemon in the foreground. systemd does this for you.
 
+#### `sudo mouse_trap layer2`
+
+Verifies that Layer 2 can parse the locally installed `libinput debug-events`
+output, and prints a sample of what it parsed. Run it once before enabling
+Layer 2.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--seconds N` | 3.0 | How long to sample |
+| `--raw` | off | Also note that the shown lines are what matched, for debugging the parser |
+
 #### `sudo mouse_trap scan`
 
 One-shot game classification dump: which processes matched, which rule matched
@@ -597,6 +641,16 @@ Ignored entirely in `learn` mode. See
 | `exclude_comm` | 13 Wine infrastructure names | Terminal exclusions |
 | `match_path_contains` | `steamapps/common/,/lutris/` | Path rule |
 | `match_regex` | *(empty)* | Extra regexes for `comm` and exe path |
+
+### `[libinput]`
+
+Layer 2. See [§6](#6-the-diagnostic-layers).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Whether to run `libinput debug-events` alongside Layer 1 |
+| `binary` | `libinput` | Path to the libinput tool |
+| `capacity_events` | 60000 | Post-acceleration events retained (~60 s at 1000 Hz) |
 
 ### `[control]`
 

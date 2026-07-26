@@ -857,3 +857,159 @@ def test_watch_mode_below_threshold_does_not_arm_a_capture(watch_cfg):
     harness.feed(motion_stream([(3, 4)] * 5))
     harness.daemon.drain_once()
     assert harness.daemon._pending_capture is None
+
+
+# -- Layer 2 integration ----------------------------------------------------
+
+class FakeLayer2:
+    """Stands in for the libinput subprocess monitor."""
+
+    def __init__(self, fd=2002, entries=None, fail=False):
+        self._fd = fd
+        self.entries = entries or []
+        self.fail = fail
+        self.running = False
+        self.drains = 0
+        self.stops = 0
+
+    def start(self):
+        if self.fail:
+            from mouse_trap.libinput import LibinputUnavailable
+            raise LibinputUnavailable("libinput not found")
+        self.running = True
+
+    def stop(self):
+        self.stops += 1
+        self.running = False
+
+    def fileno(self):
+        return self._fd if self.running else None
+
+    def drain(self):
+        self.drains += 1
+        return len(self.entries)
+
+    def snapshot_since(self, realtime):
+        return list(self.entries)
+
+    def stats(self):
+        return {"running": self.running, "held_events": len(self.entries)}
+
+
+def layer2_cfg(tmp_path, **extra):
+    from mouse_trap import config as cm
+    body = f"""
+[capture]
+output_dir = {tmp_path / 'out'}
+ring_capacity_events = 4096
+post_capture_seconds = 0.0
+[libinput]
+enabled = true
+[control]
+socket_path = {tmp_path / 'control.sock'}
+socket_group =
+[device]
+path = {tmp_path / 'fake-event-mouse'}
+"""
+    return cm.parse_string(body, source_path=str(tmp_path / "conf"))
+
+
+def test_layer2_is_absent_when_disabled(harness):
+    assert harness.daemon.layer2 is None
+    assert harness.daemon.status()["self"]["layer2"]["enabled"] is False
+
+
+def test_layer2_is_constructed_when_enabled(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    assert harness.daemon.layer2 is not None
+    assert harness.daemon.layer2.device_path == str(tmp_path / "fake-event-mouse")
+
+
+def test_layer2_starts_with_the_device_and_stops_with_it(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    harness.open_device()
+    assert fake.running is True
+    harness.daemon._close_device()
+    assert fake.running is False
+    assert fake.stops >= 1
+
+
+def test_layer2_is_dropped_when_libinput_is_unavailable(tmp_path):
+    """Layer 2 failing must not take Layer 1 with it."""
+    harness = Harness(layer2_cfg(tmp_path))
+    harness.daemon.layer2 = FakeLayer2(fail=True)
+    harness.open_device()
+    assert harness.daemon.layer2 is None
+    assert harness.daemon.source.is_open is True     # Layer 1 unaffected
+
+
+def test_step_drains_layer2_when_its_pipe_is_ready(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    harness.open_device()
+    harness.ready[fake.fileno()] = True
+    harness.daemon.step()
+    assert fake.drains == 1
+
+
+def test_step_does_not_drain_layer2_when_idle(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    harness.open_device()
+    harness.ready[fake.fileno()] = False
+    harness.daemon.step()
+    assert fake.drains == 0
+
+
+def test_captures_include_layer2_events_and_a_summary(tmp_path):
+    cfg = layer2_cfg(tmp_path)
+    harness = Harness(cfg)
+    entries = [{"li": 1, "us": 10, "dx": 1.0, "dy": 0.0},
+               {"li": 1, "us": 20, "dx": -40.0, "dy": -30.0}]
+    harness.daemon.layer2 = FakeLayer2(entries=entries)
+    harness.open_device()
+    harness.feed(motion_stream([(2, 2)] * 3))
+    harness.daemon.drain_once()
+    ok, capture_id = harness.daemon.trigger("with layer 2")
+    assert ok
+    harness.daemon._finish_capture_if_due(harness.clock.monotonic())
+
+    with open(os.path.join(cfg.captures_dir, capture_id + ".jsonl")) as handle:
+        header = json.loads(handle.readline())
+        lines = [json.loads(line) for line in handle]
+    assert header["layer2"]["events"] == 2
+    assert header["layer2"]["peak_displacement"] == 50.0
+    assert [line for line in lines if line.get("li")] == entries
+
+
+def test_status_reports_layer2(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    harness.daemon.layer2 = FakeLayer2(entries=[{"li": 1}])
+    harness.open_device()
+    stats = harness.daemon.status()["self"]["layer2"]
+    assert stats["running"] is True
+    assert stats["held_events"] == 1
+
+
+def test_shutdown_stops_layer2(tmp_path):
+    harness = Harness(layer2_cfg(tmp_path))
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    harness.open_device()
+    harness.daemon.shutdown()
+    assert fake.running is False
+
+
+def test_step_skips_layer2_polling_when_its_pipe_is_gone(tmp_path):
+    """A monitor that has stopped exposes no fd; the loop must cope."""
+    harness = Harness(layer2_cfg(tmp_path))
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    harness.open_device()
+    fake.running = False                 # subprocess died between iterations
+    harness.daemon.step()
+    assert fake.drains == 0

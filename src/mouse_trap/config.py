@@ -109,6 +109,20 @@ def default_socket_group(uid: int = DESKTOP_UID) -> str:
 
 
 @dataclass(frozen=True)
+class LibinputConfig:
+    """Layer 2 (DOCUMENTATION.md §6).
+
+    Off by default: it opens a second client on the same evdev node and parses
+    a line of text per motion event, which costs meaningfully more than
+    Layer 1's ~0.05% of a core.  Turn it on when a capture comes back SOFTWARE
+    and the acceleration path needs ruling in or out.
+    """
+    enabled: bool = False
+    binary: str = "libinput"
+    capacity_events: int = 60_000
+
+
+@dataclass(frozen=True)
 class ControlConfig:
     socket_path: str = "/run/mouse_trap/control"
     #: empty means "do not chown" -- the socket stays root-owned and only root
@@ -129,6 +143,7 @@ class Config:
     threshold: ThresholdConfig = field(default_factory=ThresholdConfig)
     timing: TimingConfig = field(default_factory=TimingConfig)
     games: GamesConfig = field(default_factory=GamesConfig)
+    libinput: LibinputConfig = field(default_factory=LibinputConfig)
     control: ControlConfig = field(default_factory=ControlConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     warnings: tuple[str, ...] = ()
@@ -247,6 +262,7 @@ def _known_keys() -> dict[str, set[str]]:
             "enabled", "scan_interval_seconds", "match_exe_suffix",
             "exclude_comm", "match_path_contains", "match_regex",
         },
+        "libinput": {"enabled", "binary", "capacity_events"},
         "control": {"socket_path", "socket_group"},
         "logging": {"histogram_flush_seconds", "level"},
     }
@@ -366,6 +382,14 @@ def parse_string(text: str, source_path: str | None = None) -> Config:
         match_regex=tuple(valid_regexes),
     )
 
+    libinput_cfg = LibinputConfig(
+        enabled=r.bool_("libinput", "enabled", LibinputConfig.enabled),
+        binary=r.str_("libinput", "binary", LibinputConfig.binary),
+        capacity_events=r.int_("libinput", "capacity_events",
+                               LibinputConfig.capacity_events,
+                               lo=1000, hi=5_000_000),
+    )
+
     control = ControlConfig(
         socket_path=r.str_("control", "socket_path", ControlConfig.socket_path),
         socket_group=r.str_("control", "socket_group", default_socket_group()),
@@ -390,7 +414,8 @@ def parse_string(text: str, source_path: str | None = None) -> Config:
 
     return Config(
         device=device, capture=capture, threshold=threshold, timing=timing,
-        games=games, control=control, logging=logging_cfg,
+        games=games, libinput=libinput_cfg, control=control,
+        logging=logging_cfg,
         warnings=tuple(warnings), source_path=source_path,
     )
 

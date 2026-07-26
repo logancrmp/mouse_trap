@@ -147,6 +147,9 @@ VERDICT_HARDWARE = "hardware"
 VERDICT_SOFTWARE = "software"
 VERDICT_INCONCLUSIVE = "inconclusive"
 VERDICT_NO_DATA = "no_data"
+#: Layer 2 only: nothing large reached the kernel, but something large reached
+#: the compositor, so the motion was introduced in between
+VERDICT_ACCELERATION = "acceleration"
 
 EV_SYN, EV_REL = 0, 2
 SYN_REPORT, REL_X, REL_Y = 0, 0, 1
@@ -176,6 +179,54 @@ def reports_from_events(events) -> list[dict]:
     return out
 
 
+def split_layers(events):
+    """Separate Layer 1 (evdev) records from Layer 2 (libinput) records.
+
+    Layer 2 entries carry ``"li"``; Layer 1 entries carry ``"t"``. A reader
+    that knows only about Layer 1 ignores the rest automatically.
+    """
+    layer1, layer2 = [], []
+    for event in events:
+        (layer2 if event.get("li") else layer1).append(event)
+    return layer1, layer2
+
+
+def analyze_layer2(entries, jump_floor: int) -> dict:
+    """What the compositor was about to receive.
+
+    The interesting quantity is the peak accelerated displacement. If that is
+    large while the kernel saw nothing unusual, the motion was manufactured
+    between evdev and the compositor -- which is a far more specific answer
+    than "something above the kernel".
+    """
+    if not entries:
+        return {"available": False}
+    disps = [(e["dx"] ** 2 + e["dy"] ** 2) ** 0.5 for e in entries]
+    index = max(range(len(disps)), key=lambda i: disps[i])
+    peak = entries[index]
+    ordered = sorted(disps)
+    result = {
+        "available": True,
+        "events": len(entries),
+        "peak_displacement": round(disps[index], 2),
+        "peak_dx": peak["dx"],
+        "peak_dy": peak["dy"],
+        "peak_us": peak["us"],
+        "p99": round(_percentile(ordered[:-1] or [0.0], 99.0), 2),
+        "exceeds_floor": disps[index] >= jump_floor,
+    }
+    if "ux" in peak:
+        result["peak_unaccelerated"] = round(
+            (peak["ux"] ** 2 + peak["uy"] ** 2) ** 0.5, 2)
+        # with a flat acceleration profile these track each other; a large
+        # accelerated value against a small unaccelerated one is acceleration
+        # amplifying something small, not the device reporting something big
+        if result["peak_unaccelerated"] > 0:
+            result["amplification"] = round(
+                disps[index] / result["peak_unaccelerated"], 2)
+    return result
+
+
 def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
                     outlier_ratio: float = OUTLIER_RATIO) -> dict:
     """Answer the one question the tool exists to answer, for one capture.
@@ -183,7 +234,9 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
     Returns a verdict plus the evidence behind it.  Every threshold used is
     reported alongside the conclusion so nothing is hidden in a constant.
     """
-    reports = reports_from_events(events)
+    layer1_events, layer2_events = split_layers(events)
+    reports = reports_from_events(layer1_events)
+    layer2 = analyze_layer2(layer2_events, jump_floor)
     trigger_us = int(float(header.get("realtime") or 0) * 1_000_000)
     self_stats = header.get("self_stats") or {}
     syn_dropped = self_stats.get("syn_dropped") or 0
@@ -194,8 +247,9 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
         "note": header.get("note"),
         "realtime": header.get("realtime"),
         "trigger_us": trigger_us,
-        "event_count": len(events),
+        "event_count": len(layer1_events),
         "motion_reports": len(reports),
+        "layer2": layer2,
         "syn_dropped": syn_dropped,
         "jump_floor": jump_floor,
         "outlier_ratio_required": outlier_ratio,
@@ -281,17 +335,44 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
                 f"visibly teleported here, capture again while holding the "
                 f"mouse still."),
         )
+    elif layer2.get("exceeds_floor"):
+        result.update(
+            verdict=VERDICT_ACCELERATION,
+            headline=(f"Nothing large reached the kernel ({peak['disp']} units), "
+                      f"but libinput emitted {layer2['peak_displacement']} "
+                      f"toward the compositor."),
+            detail=(
+                f"The device did not report that motion, yet it existed by the "
+                f"time libinput had finished with it, so it was introduced "
+                f"between evdev and the compositor -- pointer acceleration or "
+                f"the driver stack, not the mouse and not the compositor."
+                + (f" libinput's own unaccelerated figure was "
+                   f"{layer2['peak_unaccelerated']}, an amplification of "
+                   f"{layer2['amplification']}x."
+                   if "amplification" in layer2 else "")),
+        )
     else:
+        detail = (
+            f"That is ordinary motion, well under the {jump_floor}-unit "
+            f"floor a hard flick already exceeds. If the cursor jumped "
+            f"during this window, nothing from the device explains it, so "
+            f"something above the kernel warped the pointer -- the "
+            f"compositor or an application.")
+        if layer2.get("available"):
+            detail += (
+                f" Layer 2 agrees: libinput's largest output was only "
+                f"{layer2['peak_displacement']}, so the acceleration path is "
+                f"ruled out too and the compositor is the remaining suspect.")
+        else:
+            detail += (
+                " Layer 2 was not recording, so the acceleration path between "
+                "evdev and the compositor has not been ruled out -- enable "
+                "[libinput] and capture again to narrow it further.")
         result.update(
             verdict=VERDICT_SOFTWARE,
             headline=(f"No large delta reached the kernel: the biggest single "
                       f"report in this window was {peak['disp']} units."),
-            detail=(
-                f"That is ordinary motion, well under the {jump_floor}-unit "
-                f"floor a hard flick already exceeds. If the cursor jumped "
-                f"during this window, nothing from the device explains it, so "
-                f"something above the kernel warped the pointer -- the "
-                f"compositor or an application."),
+            detail=detail,
         )
     return result
 
@@ -381,6 +462,20 @@ def render_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
         lines.append(f"  {chunk}")
     lines.append("")
 
+    layer2 = analysis.get("layer2") or {}
+    if layer2.get("available"):
+        lines.append("layer 2 (post-acceleration)")
+        lines.append("-" * 68)
+        lines.append(f"  events                 : {layer2['events']}")
+        lines.append(f"  peak displacement      : {layer2['peak_displacement']} "
+                     f"(dx={layer2['peak_dx']}, dy={layer2['peak_dy']})")
+        lines.append(f"  p99 excluding the peak : {layer2['p99']}")
+        if "peak_unaccelerated" in layer2:
+            lines.append(f"  unaccelerated at peak  : "
+                         f"{layer2['peak_unaccelerated']} "
+                         f"({layer2.get('amplification', '-')}x amplification)")
+        lines.append("")
+
     if analysis["motion_reports"]:
         lines.append("evidence")
         lines.append("-" * 68)
@@ -458,6 +553,7 @@ VERDICT_LABELS = {
     VERDICT_SOFTWARE: "SOFTWARE (pointer warped above the kernel)",
     VERDICT_INCONCLUSIVE: "INCONCLUSIVE",
     VERDICT_NO_DATA: "NO DATA",
+    VERDICT_ACCELERATION: "ACCELERATION / DRIVER (between kernel and compositor)",
 }
 
 VERDICT_NEXT_STEPS = {
@@ -477,6 +573,14 @@ VERDICT_NEXT_STEPS = {
         "Capture again. If the cursor visibly teleported, try to hit the key",
         "faster, and keep the mouse still afterwards so the jump stands out",
         "against a quiet background.",
+    ],
+    VERDICT_ACCELERATION: [
+        "The mouse is not at fault and neither is the compositor. Try a",
+        "different pointer acceleration profile (flat vs adaptive) and see",
+        "whether the jumps change character:",
+        "  kcmshell6 kcm_mouse      # or your desktop's pointer settings",
+        "If flat acceleration stops it, the fault is in the acceleration",
+        "curve. Report it against libinput with this capture attached.",
     ],
     VERDICT_NO_DATA: [
         "Check that the daemon is running and the device is open:",
@@ -505,7 +609,10 @@ BRIEFING = (
     "control group recorded seconds earlier under identical conditions. A "
     "long inter-report gap immediately before a spike is the fingerprint of a "
     "dropped RF packet; a spike with no preceding gap points to corruption or "
-    "a parsing fault instead."
+    "a parsing fault instead. When a 'layer2' block is present it shows what "
+    "libinput produced after pointer acceleration, i.e. what the compositor "
+    "was about to act on: a large value there against a small one from the "
+    "kernel means the motion was manufactured between the two."
 )
 
 
@@ -566,6 +673,7 @@ def build_digest(analysis: dict, header: dict, top: int = 40,
             "usb_receiver": context.get("usb"),
             "kernel_log_tail": (context.get("kernel_log") or [])[-kernel_log_lines:],
         },
+        "layer2_post_acceleration": analysis.get("layer2"),
         "daemon_self_stats": header.get("self_stats"),
         "games_running": header.get("games"),
         "source_capture_file": analysis.get("source_path"),
@@ -621,6 +729,16 @@ def render_check(analysis: dict, age_seconds: float | None,
         if gap is not None:
             note = "  <-- RF dropout fingerprint" if gap >= 8000 else ""
             lines.append(f"    gap before the peak    {gap} us{note}")
+        lines.append("")
+
+    layer2 = analysis.get("layer2") or {}
+    if layer2.get("available"):
+        lines.append(f"  Layer 2 (post-acceleration)")
+        lines.append(f"    peak toward compositor {layer2['peak_displacement']} "
+                     f"(dx={layer2['peak_dx']}, dy={layer2['peak_dy']})")
+        if "amplification" in layer2:
+            lines.append(f"    amplification          "
+                         f"{layer2['amplification']}x over unaccelerated")
         lines.append("")
 
     lines.append("  What to do next")
