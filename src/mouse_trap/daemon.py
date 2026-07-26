@@ -167,6 +167,28 @@ class Daemon(ControlTarget):
         if self.layer2 is not None:
             self.layer2.stop()
 
+    def _reload_layer2(self, old_config, new: Config) -> str | None:
+        """Apply a [libinput] change live.
+
+        Enabling Layer 2 and reloading has to actually start it, otherwise the
+        documented way to turn it on silently does nothing.  An unchanged
+        section is left strictly alone so a reload never interrupts a running
+        subprocess for no reason.
+        """
+        if old_config == new.libinput:
+            return None
+        was_running = self.layer2 is not None and self.layer2.running
+        self._stop_layer2()
+        self.layer2 = self._build_layer2(new)
+        if self.layer2 is None:
+            return "layer 2 disabled" if was_running else None
+        if self.state == STATE_ACTIVE and self.source.is_open:
+            self._start_layer2()
+            if self.layer2 is None:
+                return "layer 2 enabled but libinput is unavailable"
+            return "layer 2 enabled"
+        return "layer 2 enabled, starts with the device"
+
     def lock_memory(self) -> tuple[bool, str]:
         """mlockall (DOCUMENTATION.md §4).  Failure is a warning, never fatal."""
         self.mlock_ok, self.mlock_message = ev.try_mlockall()
@@ -657,6 +679,7 @@ class Daemon(ControlTarget):
         if new.capture.ring_capacity_events != self.config.capture.ring_capacity_events:
             notes.append("ring_capacity_events change needs a restart")
         old_mode = self.config.capture.mode
+        old_libinput = self.config.libinput
         self.config = new
         self.evaluator = self._build_evaluator(new)
         self.window = ev.AdaptiveWindow(
@@ -669,6 +692,9 @@ class Daemon(ControlTarget):
             self.scanner = ProcessScanner(new.games, self.scanner.proc_root)
         if new.capture.mode != old_mode:
             notes.append(f"mode {old_mode} -> {new.capture.mode}")
+        layer2_note = self._reload_layer2(old_libinput, new)
+        if layer2_note:
+            notes.append(layer2_note)
         self.reloads += 1
         for warning in new.warnings:
             self.log.warning("mouse_trap: config: %s", warning)

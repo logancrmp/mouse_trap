@@ -1013,3 +1013,107 @@ def test_step_skips_layer2_polling_when_its_pipe_is_gone(tmp_path):
     fake.running = False                 # subprocess died between iterations
     harness.daemon.step()
     assert fake.drains == 0
+
+
+# -- enabling Layer 2 at runtime --------------------------------------------
+#
+# Shipping an enable path that quietly did nothing is the failure these cover:
+# the config said enabled = true, reload reported success, and Layer 2 stayed
+# off with no way to tell from `status`.
+
+def write_conf(cfg, tmp_path, libinput_enabled):
+    with open(cfg.source_path, "w") as handle:
+        handle.write(f"""
+[capture]
+output_dir = {tmp_path / 'out'}
+ring_capacity_events = 4096
+[libinput]
+enabled = {'true' if libinput_enabled else 'false'}
+[device]
+path = {tmp_path / 'fake-event-mouse'}
+""")
+
+
+def test_reload_starts_layer2_when_it_is_newly_enabled(cfg, tmp_path, monkeypatch):
+    from mouse_trap import libinput as li
+    harness = Harness(cfg)
+    harness.open_device()
+    assert harness.daemon.layer2 is None
+
+    monkeypatch.setattr(li, "is_available", lambda binary: True)
+    started = {}
+
+    class Spy(li.LibinputMonitor):
+        def start(self):
+            started["yes"] = True
+            self.proc = object()
+
+        @property
+        def running(self):
+            return bool(started)
+
+    monkeypatch.setattr(dm, "LibinputMonitor", Spy)   # daemon binds it by name
+    write_conf(cfg, tmp_path, True)
+    ok, detail = harness.daemon.reload()
+    assert ok
+    assert "layer 2 enabled" in detail
+    assert harness.daemon.layer2 is not None
+    assert started == {"yes": True}
+
+
+def test_reload_stops_layer2_when_it_is_disabled(tmp_path):
+    cfg = layer2_cfg(tmp_path)
+    harness = Harness(cfg)
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    fake.running = True
+    write_conf(cfg, tmp_path, False)
+    ok, detail = harness.daemon.reload()
+    assert ok and "layer 2 disabled" in detail
+    assert harness.daemon.layer2 is None
+    assert fake.stops == 1
+
+
+def test_reload_leaves_an_unchanged_layer2_alone(tmp_path):
+    """An unrelated reload must not interrupt a running subprocess."""
+    cfg = layer2_cfg(tmp_path)
+    harness = Harness(cfg)
+    fake = FakeLayer2()
+    harness.daemon.layer2 = fake
+    fake.running = True
+    with open(cfg.source_path, "w") as handle:
+        handle.write(f"""
+[capture]
+output_dir = {tmp_path / 'out'}
+ring_capacity_events = 4096
+[libinput]
+enabled = true
+[device]
+path = {tmp_path / 'fake-event-mouse'}
+""")
+    ok, detail = harness.daemon.reload()
+    assert ok
+    assert "layer 2" not in detail
+    assert harness.daemon.layer2 is fake
+    assert fake.stops == 0
+
+
+def test_reload_defers_the_start_until_the_device_opens(cfg, tmp_path, monkeypatch):
+    from mouse_trap import libinput as li
+    harness = Harness(cfg, present=False)
+    monkeypatch.setattr(li, "is_available", lambda binary: True)
+    write_conf(cfg, tmp_path, True)
+    ok, detail = harness.daemon.reload()
+    assert ok and "starts with the device" in detail
+    assert harness.daemon.layer2 is not None
+
+
+def test_reload_reports_libinput_being_unavailable(cfg, tmp_path, monkeypatch):
+    from mouse_trap import libinput as li
+    harness = Harness(cfg)
+    harness.open_device()
+    monkeypatch.setattr(li, "is_available", lambda binary: False)
+    write_conf(cfg, tmp_path, True)
+    ok, detail = harness.daemon.reload()
+    assert ok and "libinput is unavailable" in detail
+    assert harness.daemon.layer2 is None

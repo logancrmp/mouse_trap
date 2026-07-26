@@ -941,3 +941,21 @@ def test_layer2_raw_shows_unparsed_lines_even_when_healthy(streams, conf_file):
     cli.cmd_layer2(layer2_args(raw=True), cm.load(conf_file), out=streams.out,
                    err=streams.err, monitor=monitor, sleeper=lambda s: None)
     assert "DEVICE_ADDED" in streams.stdout
+
+
+@pytest.mark.parametrize("stats,expected", [
+    (None, "unknown"),
+    ({"running": False, "enabled": False}, "disabled"),
+    ({"running": False}, "enabled but not running"),
+    ({"running": True, "held_events": 1200, "parse_rate": 0.999},
+     "running (1200 events held, 99.9% of lines parsed)"),
+    ({"running": True, "held_events": 5}, "running (5 events held)"),
+])
+def test_format_layer2(stats, expected):
+    assert expected in cli.format_layer2(stats)
+
+
+def test_status_always_states_the_layer2_situation(streams, live_conf):
+    """Its absence from the status output is what hid a broken enable path."""
+    run(["status"], streams, live_conf)
+    assert "layer 2      :" in streams.stdout

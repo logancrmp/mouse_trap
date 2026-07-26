@@ -249,7 +249,28 @@ def format_status(data: dict) -> str:
                  f"(pNN = bucket upper bound)")
     lines.append(f"device events: {self_stats.get('connects')} connects, "
                  f"{self_stats.get('disconnects')} disconnects")
+    lines.append(f"layer 2      : {format_layer2(self_stats.get('layer2'))}")
     return "\n".join(lines)
+
+
+def format_layer2(stats) -> str:
+    """One line for the post-acceleration layer, including whether it is on.
+
+    Silence here is what let an enable path that did nothing go unnoticed, so
+    the disabled case is stated explicitly rather than omitted.
+    """
+    if not stats:
+        return "unknown (not reported)"
+    if not stats.get("running"):
+        if stats.get("enabled") is False:
+            return "disabled ([libinput] enabled = true to turn on)"
+        return "enabled but not running"
+    held = stats.get("held_events", 0)
+    rate = stats.get("parse_rate")
+    detail = f"{held} events held"
+    if rate is not None:
+        detail += f", {rate * 100:.1f}% of lines parsed"
+    return f"running ({detail})"
 
 
 def cmd_report(args, cfg, out=sys.stdout, err=sys.stderr) -> int:
