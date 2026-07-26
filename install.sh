@@ -54,6 +54,44 @@ DESKTOP_GROUP="$(id -gn "$DESKTOP_USER")"
 info "desktop user: $DESKTOP_USER (group $DESKTOP_GROUP, home $DESKTOP_HOME)"
 
 # ---------------------------------------------------------------------------
+# An existing /etc/mouse_trap.conf is never overwritten, which means sections
+# added by later versions would otherwise never appear in it -- leaving new
+# features with nowhere to be configured and no sign that anything is missing.
+# Append any whole section the shipped config has and the installed one lacks.
+# Existing keys and values are never touched.
+sync_config_sections() {
+    local shipped="$1" installed="$2"
+    python3 - "$shipped" "$installed" <<'PY'
+import re, sys
+
+shipped, installed = sys.argv[1], sys.argv[2]
+text = open(shipped).read()
+current = open(installed).read()
+
+blocks, name, buf = {}, None, []
+for line in text.splitlines(keepends=True):
+    header = re.match(r"^\[([^\]]+)\]", line)
+    if header:
+        if name:
+            blocks[name] = "".join(buf)
+        name, buf = header.group(1), [line]
+    elif name:
+        buf.append(line)
+if name:
+    blocks[name] = "".join(buf)
+
+missing = [n for n in blocks if not re.search(r"^\[%s\]" % re.escape(n),
+                                              current, re.M)]
+if not missing:
+    sys.exit(0)
+with open(installed, "a") as handle:
+    for n in missing:
+        handle.write("\n" + blocks[n].rstrip() + "\n")
+print(" ".join(missing))
+PY
+}
+
+# ---------------------------------------------------------------------------
 install_package() {
     install -d -m 0755 "$LIBDIR" "$DOCDIR"
     rm -rf "${LIBDIR:?}/mouse_trap"
@@ -74,6 +112,16 @@ if [[ $UPDATE_ONLY -eq 1 ]]; then
     install_package
     info "was: $OLD_VERSION"
     info "now: $("$BIN" --version)"
+    if [[ -f "$CONF" ]]; then
+        SHIPPED="$(mktemp)"; trap 'rm -f "$SHIPPED"' EXIT
+        sed "s/@DESKTOP_GROUP@/$(id -gn "$DESKTOP_USER")/" \
+            "$SRC_DIR/packaging/mouse_trap.conf" > "$SHIPPED"
+        ADDED="$(sync_config_sections "$SHIPPED" "$CONF")"
+        if [[ -n "$ADDED" ]]; then
+            green "  added new config section(s) to $CONF: $ADDED"
+            info  "  (defaults only -- nothing existing was changed)"
+        fi
+    fi
     if systemctl is-enabled --quiet mouse_trap.service 2>/dev/null; then
         systemctl restart mouse_trap.service
         info "restarted mouse_trap.service"

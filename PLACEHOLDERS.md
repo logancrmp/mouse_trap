@@ -12,7 +12,7 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
 | [P1](#p1) | Kernel evdev buffer size | **RESOLVED 2026-07-25: 128 events** |
 | [P2](#p2) | Wine infrastructure exclusion list | OPEN |
 | [P3](#p3) | Jump thresholds | OPEN (by design) |
-| [P4](#p4) | evdev units → logical pixels | DEFERRED |
+| [P4](#p4) | evdev units → compositor units | **RESOLVED 2026-07-26: exactly 2.0x** |
 | [P5](#p5) | Mouse report rate | **RESOLVED 2026-07-25: 1000 Hz** |
 | [P6](#p6) | KWin QML `file://` XHR permitted | DEFERRED |
 | [P7](#p7) | Control socket group | OPEN (verified by `install.sh`) |
@@ -62,25 +62,6 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
   20/hour cap and the 512 MB directory cap keep it from filling the disk); too
   high and it misses the event automatically — though the Pause key still
   catches it. **Do not guess it.**
-
-## P4 — evdev units → logical pixels
-
-- **Assumed:** a single constant, on the reasoning that a flat acceleration
-  profile plus a fixed display scale makes the mapping linear.
-- **Still the right shape, and now partly measured.** With a flat profile the
-  factor is constant, and `mouse_trap layer2` reads it directly: the
-  steady-state ratio of libinput's accelerated to unaccelerated output. One
-  measured machine holds at very close to 2.
-- **The caveat that matters:** libinput smooths pointer motion, so the first
-  few events of a movement ramp up from well below the true factor. Sample the
-  steady state, not the start of a burst -- reading the ramp as the factor
-  gives a number that is both wrong and misleading about the profile in use.
-- **How to finish resolving it:** multiply that factor by the display scale to
-  get evdev units to logical pixels, or sidestep it entirely -- Layer 2's
-  accelerated output is already in the compositor's units, so comparing cursor
-  displacement against *that* needs no constant at all.
-- **If wrong:** no effect on Layer 1 or Layer 2. The primary discriminator
-  (absurd delta present or absent) needs no unit conversion.
 
 ## P6 — KWin QML `file://` XHR permitted
 
@@ -216,6 +197,54 @@ nonzero exit rather than a bogus value.
 - **Self-protection meanwhile:** the adaptive window halves on any drain above
   60% fill, so an over-estimated capacity narrows the window before data is
   actually lost. `max_events_per_drain` is tracked for the whole run.
+
+### P4 — evdev units → compositor units = **exactly 2.0x** (2026-07-26)
+
+Measured with `sudo mouse_trap layer2`, comparing libinput's accelerated
+output against its own unaccelerated figures:
+
+```
+   unaccel dx    accel dx     ratio
+        -9.00       -3.21     0.357   <- smoothing ramp
+       -11.00      -19.09     1.735   <- smoothing ramp
+        -9.00      -18.00     2.000
+       -12.00      -24.00     2.000
+        -8.00      -16.00     2.000
+       -13.00      -26.00     2.000
+```
+
+After two events of libinput's motion smoothing the ratio holds at exactly
+2.000 on both axes, for every subsequent sample. A constant factor is what a
+flat acceleration profile produces, and the compositor confirms the profile
+independently:
+
+```
+.pointerAccelerationProfileFlat      true
+.pointerAccelerationProfileAdaptive  false
+.pointerAcceleration                 0
+```
+
+**Why exactly 2.** libinput normalises pointer motion to a nominal 1000 dpi
+baseline, so a device reporting at half that is scaled up by two. Raising the
+mouse's own resolution would move the factor toward 1 and halve the on-screen
+distance of any corrupt report -- a change in symptom severity, not a fix, and
+one that leaves Layer 1's evidence untouched since it is all downstream of the
+kernel.
+
+**Why it matters.** Nothing damps a corrupt delta on the way to the screen --
+it is doubled. A corrupted report of 15,000 units lands as roughly 30,000
+compositor units, which on a 4096-wide desktop is far off-screen in either
+axis and clamps to an edge. That is consistent with a cursor that appears to
+teleport to a corner rather than merely jumping some distance.
+
+**The trap when measuring it.** Sample the steady state. The first two events
+of any movement are libinput's smoothing ramping up, and reading them as the
+factor gives both a wrong number and a wrong conclusion about which
+acceleration profile is in use.
+
+**For Layer 3.** The ratio test needs no calibration constant at all if cursor
+displacement is compared against Layer 2's accelerated output, which is
+already in the units the compositor consumes.
 
 ### P5 — Mouse report rate = **1000 Hz** (2026-07-25)
 
