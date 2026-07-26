@@ -81,8 +81,8 @@ def render(hist: Histogram, safety: float = 2.0) -> str:
         lines.extend(render_distribution(title, counts, labels))
         lines.append("")
 
-    lines.append("percentiles  (each value is the upper bound of the bucket the")
-    lines.append("              percentile falls in, so pNN can exceed the max above)")
+    lines.append("percentiles  (upper bounds: the top of the containing bucket,")
+    lines.append("              never looser than the exact maximum above)")
     lines.append("-" * 60)
     for name in ("dx", "dy", "displacement", "gap_us", "wake_to_drain_us"):
         p50 = hist.percentile(name, 50)

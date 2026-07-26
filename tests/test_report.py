@@ -107,5 +107,7 @@ def test_render_without_the_thin_data_note():
     assert "single_report_delta" in text
 
 
-def test_render_labels_percentiles_as_bucket_bounds():
-    assert "upper bound of the bucket" in rp.render(populated())
+def test_render_labels_percentiles_as_upper_bounds():
+    text = rp.render(populated())
+    assert "upper bounds" in text
+    assert "never looser than the exact maximum" in text

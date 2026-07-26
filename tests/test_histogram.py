@@ -166,7 +166,7 @@ def test_percentile_picks_the_containing_bucket():
     hist.add_report(20000, 20000, gap_us=70000)
     assert hist.percentile("dx", 50) == 1
     assert hist.percentile("dx", 99.9) == 1
-    assert hist.percentile("dx", 100) == 32767
+    assert hist.percentile("dx", 100) == 20000      # the exact max, not 32767
     assert hist.percentile("gap_us", 50) == 1999
     assert hist.percentile("gap_us", 100) == 64000
 
@@ -390,3 +390,30 @@ def test_save_cleanup_tolerates_a_failed_unlink(tmp_path, monkeypatch):
                         lambda *a: (_ for _ in ()).throw(PermissionError()))
     with pytest.raises(OSError):
         hg.Histogram().save(path)
+
+
+def test_percentile_never_exceeds_the_recorded_maximum():
+    """A pNN reading higher than the max beside it looks like a fault. The
+    max is exact, so it is always the tighter bound."""
+    hist = hg.Histogram()
+    for _ in range(10):
+        hist.add_drain(events=1, wake_to_drain_us=20_934)
+    # 20934 lands in the 16384..32767 bucket, whose top is 32767
+    assert hg.percentile_from_counts(hist.wake_to_drain_us, 50) == 32767
+    assert hist.percentile("wake_to_drain_us", 50) == 20_934
+    assert hist.percentile("wake_to_drain_us", 99) == 20_934
+
+
+def test_percentile_still_reports_the_bucket_top_when_it_is_tighter():
+    hist = hg.Histogram()
+    hist.add_report(3, 3)          # bucket 2 covers 2..3
+    hist.add_report(2, 2)
+    hist.max_abs_dx = 9999         # a max from elsewhere must not loosen it
+    assert hist.percentile("dx", 50) == 3
+
+
+@pytest.mark.parametrize("name", list(hg.Histogram.MAX_FIELDS))
+def test_every_distribution_has_a_matching_maximum(name):
+    hist = hg.Histogram()
+    assert hasattr(hist, hg.Histogram.MAX_FIELDS[name])
+    assert hist.percentile(name, 50) is None      # empty stays None

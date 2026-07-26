@@ -275,15 +275,32 @@ class Histogram:
     def total(self, name: str) -> int:
         return sum(getattr(self, name))
 
-    def percentile(self, name: str, pct: float) -> int | None:
-        """Upper edge of the bucket containing the given percentile.
+    #: the exact maximum recorded alongside each bucketed distribution
+    MAX_FIELDS = {
+        "dx": "max_abs_dx",
+        "dy": "max_abs_dy",
+        "displacement": "max_displacement",
+        "events_per_drain": "max_events_per_drain",
+        "wake_to_drain_us": "max_wake_to_drain_us",
+        "gap_us": "max_gap_us",
+    }
 
-        Bucket-resolution only -- that is the point of a fixed-size histogram.
-        Returns None when the histogram is empty.
+    def percentile(self, name: str, pct: float) -> int | None:
+        """Tightest upper bound on the given percentile.
+
+        Buckets are coarse by design, so this is the top of the bucket the
+        percentile falls in -- except that no observation can exceed the
+        recorded maximum, which is exact. Taking the smaller of the two keeps
+        the bound honest and stops a percentile from reading higher than the
+        maximum beside it, which looks like a fault and is not.
         """
         counts = getattr(self, name)
         edges = GAP_EDGES if name == "gap_us" else None
-        return percentile_from_counts(counts, pct, edges)
+        value = percentile_from_counts(counts, pct, edges)
+        if value is None:
+            return None
+        ceiling = getattr(self, self.MAX_FIELDS[name], None)
+        return min(value, ceiling) if ceiling is not None else value
 
 
 def percentile_from_counts(counts, pct: float, gap_edges=None) -> int | None:

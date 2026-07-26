@@ -246,7 +246,7 @@ def format_status(data: dict) -> str:
     lines.append(f"wake->drain  : p50<={self_stats.get('wake_to_drain_p50_us')}us "
                  f"p99<={self_stats.get('wake_to_drain_p99_us')}us "
                  f"max={self_stats.get('max_wake_to_drain_us')}us "
-                 f"(pNN = bucket upper bound)")
+                 f"(pNN = upper bound)")
     lines.append(f"device events: {self_stats.get('connects')} connects, "
                  f"{self_stats.get('disconnects')} disconnects")
     lines.append(f"layer 2      : {format_layer2(self_stats.get('layer2'))}")

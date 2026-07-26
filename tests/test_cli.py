@@ -511,11 +511,9 @@ def test_daemon_command_reports_a_control_socket_failure(streams, conf_file,
     assert "path too long" in streams.stderr
 
 
-def test_status_labels_percentiles_as_bucket_bounds(streams, live_conf):
-    """A pNN can read higher than the observed max, because it is a bucket
-    upper bound.  The label must say so."""
+def test_status_labels_percentiles_as_upper_bounds(streams, live_conf):
     run(["status"], streams, live_conf)
-    assert "bucket upper bound" in streams.stdout
+    assert "pNN = upper bound" in streams.stdout
 
 
 # -- check / show / list / reload -------------------------------------------
