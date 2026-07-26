@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=mouse_trap trigger
+GenericName=Capture a cursor jump
+Comment=Record the last 60 s of raw mouse events after the cursor teleports
+Exec=/usr/local/bin/mouse_trap trigger
+Icon=input-mouse
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+X-KDE-GlobalAccel-CommandShortcut=true

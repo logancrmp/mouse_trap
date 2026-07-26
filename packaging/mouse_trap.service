@@ -1,0 +1,39 @@
+[Unit]
+Description=mouse_trap - read-only evdev jump diagnostic
+Documentation=file:/usr/local/share/mouse_trap/DESIGN.md
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mouse_trap daemon
+Restart=always
+RestartSec=2
+
+# D4: Nice=0 deliberately.  A positive nice value directly worsens wakeup
+# latency -- the exact risk that matters here -- and at ~0.05% CPU it buys
+# nothing.  Do NOT "improve" this to Nice=10.
+Nice=0
+# Disk writes are rare and off the hot path, so idle I/O is free.
+IOSchedulingClass=idle
+
+# /run/mouse_trap for the control socket, created and cleaned by systemd.
+RuntimeDirectory=mouse_trap
+RuntimeDirectoryMode=0755
+
+# mlockall() for the ring buffer (§6.5).
+LimitMEMLOCK=infinity
+
+# Hardening that does not interfere with reading /dev/input.
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+# Non-goal §14: no network access, ever.
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+# Do NOT set PrivateDevices=yes -- it hides /dev/input.
+
+[Install]
+WantedBy=multi-user.target

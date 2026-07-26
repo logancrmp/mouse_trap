@@ -1,0 +1,23 @@
+# dev virtualenv (test-only deps; never on the daemon's runtime path)
+.venv/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# test / coverage artefacts
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.hypothesis/
+
+# editors
+*.swp
+.idea/
+.vscode/
+
+# local runtime output (captures may contain your own mouse movements)
+captures/
+histogram.json

@@ -1,0 +1,14 @@
+[run]
+branch = True
+source = src/mouse_trap
+
+[report]
+show_missing = True
+skip_covered = False
+# Justified exclusions (design §10.3): abstract interface stubs, the process
+# entry point, signal handlers and the one real libc load.  Everything else is
+# covered.
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    raise NotImplementedError
