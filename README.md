@@ -86,10 +86,15 @@ Root-only: `daemon`, `scan`, `calibrate`, `layer2`.
 - Pauses itself while a game is running, and closes the device entirely so it
   costs nothing during play.
 - ~0.05% of one CPU core. Captures capped at 512 MB total.
-- A second layer can watch the *post-acceleration* stream and tell an
+- A second layer watches the *post-acceleration* stream, telling an
   acceleration/driver fault apart from a compositor fault. It is off by
   default; `sudo mouse_trap layer2` checks it works, then set
   `[libinput] enabled = true`.
+- A third layer, reading the compositor's own cursor position, is possible but
+  optional and not built: with the first two recording, a compositor fault is
+  already identified by elimination, and running code inside the compositor is
+  a risk the first two layers do not carry. See
+  [DOCUMENTATION.md §6](DOCUMENTATION.md#6-the-diagnostic-layers).
 - Before blaming the hardware, rule out the cheap causes first —
   [DOCUMENTATION.md §2](DOCUMENTATION.md#2-before-you-suspect-the-hardware)
   lists them and how to check each.
@@ -100,7 +105,7 @@ Root-only: `daemon`, `scan`, `calibrate`, `layer2`.
 ./run_tests.sh
 ```
 
-669 tests, 100% branch coverage, no root or hardware needed.
+708 tests, 100% branch coverage, no root or hardware needed.
 
 Full reference in [DOCUMENTATION.md](DOCUMENTATION.md). Unconfirmed
 assumptions in [PLACEHOLDERS.md](PLACEHOLDERS.md).

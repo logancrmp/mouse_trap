@@ -14,7 +14,7 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
 | [P3](#p3) | Jump thresholds | OPEN (by design) |
 | [P4](#p4) | evdev units → compositor units | **RESOLVED 2026-07-26: exactly 2.0x** |
 | [P5](#p5) | Mouse report rate | **RESOLVED 2026-07-25: 1000 Hz** |
-| [P6](#p6) | KWin QML `file://` XHR permitted | DEFERRED |
+| [P6](#p6) | KWin QML `file://` XHR permitted | OPTIONAL (Layer 3 only) |
 | [P7](#p7) | Control socket group | OPEN (verified by `install.sh`) |
 | [P8](#p8) | Applying a new global shortcut | **RESOLVED 2026-07-25** |
 | [P9](#p9) | Receiver USB sysfs path | **RESOLVED 2026-07-25: 5-2.1.2 correct** |
@@ -69,7 +69,8 @@ target machine · **DEFERRED** = only matters for a layer not built in Phase 1.
   has the root daemon write `/run/mouse_trap/state` and a KWin QML script poll
   it at 1 Hz via `XMLHttpRequest` on a `file://` URL. KWin's QML sandbox may
   forbid that.
-- **Only matters for:** Layer 3, which is not built in Phase 1.
+- **Only matters for:** Layer 3, which is optional and not built.
+  Nothing depends on this unless that layer is ever wanted.
 - **How to resolve:** load a throwaway declarative script with
   `loadDeclarativeScript` over D-Bus and see whether the XHR succeeds.
 - **If wrong:** documented fallbacks exist — unload/reload the script over

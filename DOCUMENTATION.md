@@ -382,9 +382,15 @@ undone later.
 
 ## 6. The diagnostic layers
 
-Three layers are possible. **Only Layer 1 is built**, because if it catches a
-jump with a matching absurd delta the question is answered and the others are
-unnecessary (D14).
+Three layers are possible. **Layers 1 and 2 are built**; Layer 3 is optional
+and deliberately left for later (D14).
+
+Layer 1 alone answers the primary question -- hardware or not. Layer 2 splits
+the "not hardware" half into an acceleration fault and a compositor fault.
+Together they attribute a jump to one of three places, which is as far as this
+tool needs to go for the remedy to be obvious. Layer 3 would confirm the third
+of those directly instead of by elimination, at the cost of running code inside
+the compositor.
 
 ### Layer 1 — raw evdev (built)
 
@@ -432,47 +438,79 @@ mouse_trap reload
 libinput releases. The parser is deliberately tolerant, and deliberately
 verifiable rather than trusted.
 
-### Layer 3 — compositor cursor position (not built)
+### Layer 3 — compositor cursor position (optional, not built)
 
-Wayland deliberately does not give clients the global cursor position. Two
-routes are **verified dead ends**, recorded so nobody re-derives them:
+Layer 3 would sample the compositor's own cursor position and compare its
+displacement against the motion the lower layers recorded. It is deliberately
+optional, and most users will never need it.
+
+**Why it is usually unnecessary.** With Layers 1 and 2 both recording, a jump
+that appears in neither has already been narrowed to the compositor by
+elimination: the device did not report it, and it did not exist by the time
+libinput had finished with it, so it was introduced after that. Layer 3 would
+confirm that conclusion *directly* rather than by inference. That is a real
+gain in certainty, but it is a second opinion on an answer you already have.
+
+**Why it is not on by default.** It requires running a script inside the
+compositor, on what is usually the user's only desktop. A buggy script can
+degrade or hang the session. That is a categorically different risk from
+Layers 1 and 2, which are read-only observers in their own processes and
+cannot affect the pointer at all.
+
+**When it is worth building.** Two cases justify the risk:
+
+- A capture comes back SOFTWARE, the compositor is the remaining suspect, and
+  something more specific than "by elimination" is needed -- for instance to
+  file a bug against it with direct evidence.
+- The jump needs to be *quantified* at the screen, not just attributed: how
+  far the cursor actually travelled, against how far the input said it should.
+
+**What it would look like.** Wayland does not give clients the global cursor
+position, and two routes are verified dead ends, recorded so nobody re-derives
+them:
 
 - **XWayland `XQueryPointer`** returns a frozen `(0,0)`, because KWin only
   forwards pointer events to XWayland while the cursor is over an X11 surface.
-  (It may work *inside* an XWayland game — but those are exactly the sessions
+  (It may work *inside* an XWayland game -- but those are exactly the sessions
   the tool pauses for.)
-- **D-Bus** — every KWin object path was introspected. `/Scripting` exposes
+- **D-Bus** -- every KWin object path was introspected. `/Scripting` exposes
   only script loading and unloading; nothing on `/KWin`, `/Compositor`,
   `/ColorPicker` or `/Effects` exposes a cursor or pointer position.
 
 The only viable route is a compositor script reading `workspace.cursorPos`,
-sampled by a QML `Timer` — the plain JS engine has no timer, which is why a
+sampled by a QML `Timer` -- the plain JS engine has no timer, which is why a
 read-only script can otherwise only log on window signals.
 
 **Sampling rate does not need to match the mouse.** A jump is a step function,
 not a trajectory: you need to bracket it (position before, position after), not
 trace it. 60 Hz is ample; the microsecond precision lives on the evdev side.
-
 The script should keep a small in-memory ring and emit a line **only** when
 inter-sample displacement exceeds a threshold, making it an independent,
-self-filtering, compositor-level jump detector rather than a 60-per-second
-firehose.
+self-filtering, compositor-level jump detector rather than a
+sixty-per-second firehose.
 
-**The real discriminator would be the ratio**, not either signal alone:
+**The comparison it enables** is a ratio, not either signal alone:
 
 | Observation | Conclusion |
 |---|---|
-| cursor displacement ≈ Σ(evdev deltas), deltas absurd | Hardware / RF |
-| cursor displacement ≫ Σ(deltas), or deltas empty | Pointer was warped |
+| cursor displacement ≈ the motion below it, and that motion is absurd | Hardware / RF |
+| cursor displacement ≫ the motion below it, or that motion is absent | Pointer was warped |
 
 This also dissolves the false-positive problem: a hard flick produces a big
 displacement too, but with *proportional* deltas. Only a mismatch is
 pathological.
 
-**Risk if ever enabled:** it puts code inside the compositor on a daily driver.
-A buggy script can degrade or hang the session. Keep it tiny, wrap the timer
-body in try/catch, and remember that unloading it over D-Bus is a one-line
-back-out.
+Layer 2 has already removed the hardest part of the calibration. Compare cursor
+displacement against Layer 2's accelerated output, which is in the units the
+compositor consumes, and no evdev-to-pixel constant is needed at all.
+
+**If it is ever built**, keep the script tiny, wrap the timer body in
+try/catch, and remember that unloading it over D-Bus is a one-line back-out
+that can be run blind:
+
+```bash
+qdbus6 org.kde.KWin /Scripting unloadScript mouse_trap
+```
 
 ### Mitigation, if the cause proves unfixable
 
