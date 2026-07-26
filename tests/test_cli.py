@@ -957,3 +957,16 @@ def test_status_always_states_the_layer2_situation(streams, live_conf):
     """Its absence from the status output is what hid a broken enable path."""
     run(["status"], streams, live_conf)
     assert "layer 2      :" in streams.stdout
+
+
+def test_report_says_so_when_the_histogram_is_unreadable(streams, conf_file,
+                                                         tmp_path, monkeypatch):
+    """An unreadable histogram loads as empty, which would render as 'no data
+    collected' -- the opposite of the truth."""
+    hist_path = tmp_path / "unreadable.json"
+    Histogram().save(str(hist_path))
+    monkeypatch.setattr(cli.os, "access", lambda path, mode: False)
+    assert run(["report", "--path", str(hist_path)], streams, conf_file) == 2
+    assert "permission denied" in streams.stderr
+    assert "chmod 0644" in streams.stderr
+    assert "learn-mode report" not in streams.stdout

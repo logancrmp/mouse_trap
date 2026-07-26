@@ -12,6 +12,11 @@ import json
 import os
 import tempfile
 
+#: Statistics are aggregate motion counts -- no keys, no content -- and
+#: `mouse_trap report` reads them unprivileged, so they are world-readable,
+#: matching the captures written beside them.
+FILE_MODE = 0o644
+
 #: log-ish magnitude buckets: 0, 1, 2, 4, ... 32768, overflow
 MAGNITUDE_BUCKETS = 18
 MAGNITUDE_LABELS = ["0"] + [str(1 << i) for i in range(16)] + [">=65536"]
@@ -240,6 +245,10 @@ class Histogram:
         os.makedirs(directory, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".histogram-", suffix=".tmp")
         try:
+            # mkstemp always creates 0600 whatever the umask, and os.replace
+            # preserves it -- which would leave this file readable only by the
+            # daemon's own user, while `report` runs unprivileged.
+            os.fchmod(fd, FILE_MODE)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(self.to_dict(), handle)
                 handle.flush()

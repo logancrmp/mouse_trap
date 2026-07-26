@@ -417,3 +417,25 @@ def test_every_distribution_has_a_matching_maximum(name):
     hist = hg.Histogram()
     assert hasattr(hist, hg.Histogram.MAX_FIELDS[name])
     assert hist.percentile(name, 50) is None      # empty stays None
+
+
+def test_saved_histogram_is_readable_by_other_users(tmp_path):
+    """`report` runs unprivileged against a file the root daemon wrote.
+    mkstemp creates 0600 whatever the umask, so the mode must be set."""
+    import stat
+    path = tmp_path / "histogram.json"
+    hg.Histogram().save(str(path))
+    mode = stat.S_IMODE(path.stat().st_mode)
+    assert mode & stat.S_IROTH, f"world-unreadable: {oct(mode)}"
+    assert mode == hg.FILE_MODE
+
+
+def test_rewriting_a_histogram_keeps_it_readable(tmp_path):
+    path = tmp_path / "histogram.json"
+    hist = hg.Histogram()
+    hist.save(str(path))
+    path.chmod(0o600)
+    hist.add_report(1, 1)
+    hist.save(str(path))          # os.replace must not reinstate 0600
+    import stat
+    assert stat.S_IMODE(path.stat().st_mode) & stat.S_IROTH

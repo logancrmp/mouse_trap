@@ -281,6 +281,12 @@ def cmd_report(args, cfg, out=sys.stdout, err=sys.stderr) -> int:
     if not os.path.exists(path):
         print(f"mouse_trap: no histogram at {path} (has the daemon run?)", file=err)
         return 2
+    if not os.access(path, os.R_OK):
+        # loading falls back to an empty histogram on any read error, which
+        # would render as "no data collected" -- the opposite of the truth
+        print(f"mouse_trap: cannot read {path} (permission denied).\n"
+              f"Fix it with:  sudo chmod 0644 {path}", file=err)
+        return 2
     hist = Histogram.load(path)
     if args.json:
         print(json.dumps(recommend_thresholds(hist, safety=args.safety), indent=2),
