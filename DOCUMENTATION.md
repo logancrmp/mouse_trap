@@ -79,10 +79,8 @@ costs minutes and can save days.
 
 Two more worth knowing:
 
-**Pointer acceleration transforms the fault -- measure it, don't infer it.**
-What the kernel receives is not what lands on screen, and the difference is
-measurable with `sudo mouse_trap layer2`, which prints libinput's accelerated
-and unaccelerated values side by side.
+**Pointer acceleration transforms the fault -- check it, don't infer it.**
+What the kernel receives is not what lands on screen.
 
 Two profiles behave differently:
 
@@ -91,16 +89,16 @@ Two profiles behave differently:
 - **Adaptive** scales with speed, multiplying hardest exactly where a corrupt
   delta sits, so it makes such a jump larger still.
 
-Read the *steady state*, not the first few events. libinput smooths pointer
-motion, so at the start of a movement the accelerated values ramp up from well
-below the true factor before settling. On one measured machine the ratio ran
-0.30, 0.88, 1.31, 1.66 and then held at 1.94-2.00: that is a constant factor of
-2 with a smoothing ramp in front of it, not a speed-dependent curve. Judging
-from the first samples alone would invert the conclusion.
+A constant factor above 1 matters: it means the screen sees a corrupt report
+multiplied. A factor of 2 commonly indicates resolution normalisation, where
+the input stack scales a device reporting below its nominal baseline -- so a
+corrupt report of 15,000 units lands as 30,000 pixels, far off-screen in either
+axis, and the cursor clamps to a corner rather than merely moving a long way.
 
-A constant factor above 1 still matters: it means the screen sees a corrupt
-report multiplied. A factor of 2 commonly indicates resolution normalisation,
-where libinput scales a device reporting below its nominal baseline.
+If you measure it, read the *steady state*: the input stack smooths pointer
+motion, so the first events of any movement ramp up from well below the true
+factor. Reading that ramp as the factor gives a wrong number and a wrong
+conclusion about which acceleration profile is in use.
 
 Do not take the desktop's configured value on trust either -- it is an integer
 whose meaning is not self-evident. On KDE the authoritative answer is the
@@ -180,14 +178,35 @@ The inter-report gap before the spike separates two different faults:
 
 | Verdict | Conditions |
 |---|---|
-| **HARDWARE / RF** | Peak ≥ floor **and** ≥ ratio × p99, with no coverage loss |
+| **HARDWARE (sustained)** | Many consecutive reports holding a near-constant direction and magnitude — a runaway the device itself produced |
+| **HARDWARE / RF** | A single report ≥ floor and ≥ ratio × the baseline |
 | **SOFTWARE** | Peak below the floor — nothing large reached the kernel |
 | **INCONCLUSIVE** | Peak above the floor but not an outlier (a hard flick), **or** any `SYN_DROPPED` in the run |
-| **ACCELERATION / DRIVER** | Layer 2 only: nothing large reached the kernel, but libinput emitted something large toward the compositor |
 | **NO DATA** | No motion reports in the window at all |
 
-`SYN_DROPPED` forces INCONCLUSIVE deliberately: if the kernel overwrote events
-before they were read, an absent delta proves nothing.
+`SYN_DROPPED` undermines an argument from *absence*, not one from presence:
+events the kernel overwrote cannot un-record a burst that was captured. So it
+is reported alongside a positive finding, and only decides the verdict when
+there is nothing else to go on.
+
+### Two shapes of hardware fault
+
+A **single corrupt report** is one absurd delta among ordinary motion — the
+classic dropped-or-mangled-packet signature, and the one a long inter-report
+gap points at.
+
+A **sustained runaway** is hundreds of consecutive reports holding a direction
+to within a fraction of a degree at near-constant magnitude. A hand cannot do
+that, and a corrupted packet cannot explain it: a lost packet yields one bad
+report, not hundreds that agree with each other. That points at the device
+itself — its sensor or firmware — rather than the link.
+
+Detecting the second requires care, because a sustained anomaly is a large
+enough share of the capture to **poison the baseline it would be measured
+against**. Measured on real captures: p99 over all reports read 467 while p99
+with the bursts excluded read 10, turning a 97× outlier into an unremarkable
+2.1×. Bursts are therefore found first and excluded from the baseline, and no
+report — not even the peak — contributes to the baseline it is judged by.
 
 ---
 
@@ -382,61 +401,21 @@ undone later.
 
 ## 6. The diagnostic layers
 
-Three layers are possible. **Layers 1 and 2 are built**; Layer 3 is optional
-and deliberately left for later (D14).
+**Only Layer 1 is built**, and in practice it has proven sufficient (D14).
 
-Layer 1 alone answers the primary question -- hardware or not. Layer 2 splits
-the "not hardware" half into an acceleration fault and a compositor fault.
-Together they attribute a jump to one of three places, which is as far as this
-tool needs to go for the remedy to be obvious. Layer 3 would confirm the third
-of those directly instead of by elimination, at the cost of running code inside
-the compositor.
+A layer reading the input stack's post-acceleration output was built and then
+removed:
+once Layer 1 shows the motion present in the kernel's own stream, everything
+downstream is irrelevant, and in the case this tool was written for Layer 1
+answered the question outright. Rebuilding it is only worth considering if a
+capture shows *nothing* at evdev and the acceleration path needs ruling out
+separately from the compositor.
 
 ### Layer 1 — raw evdev (built)
 
 Reads the kernel's evdev stream directly: relative deltas exactly as the driver
 produced them, before the compositor sees anything. Answers the primary
 question on its own. Everything else in this document describes Layer 1.
-
-### Layer 2 — libinput, post-acceleration (built, off by default)
-
-`libinput debug-events` shows deltas *after* pointer acceleration — what the
-compositor is about to act on. Comparing that against raw evdev catches a fault
-Layer 1 is structurally blind to: motion manufactured *downstream* of the
-kernel, in acceleration or the driver stack.
-
-That turns the vaguest verdict into a specific one. Without Layer 2, a capture
-with no large evdev delta can only say "something above the kernel warped the
-pointer". With it, the answer splits in two:
-
-| Layer 1 | Layer 2 | Verdict |
-|---|---|---|
-| no large delta | large delta | **ACCELERATION / DRIVER** — introduced between the two |
-| no large delta | no large delta | **SOFTWARE**, and now narrowed to the compositor |
-
-It also reports libinput's *unaccelerated* figures where the build provides
-them, so an accelerated spike against a small unaccelerated one is identifiable
-as amplification rather than a bad report.
-
-**Safety.** `debug-events` without `--grab` only observes, and `--device`
-restricts it to the configured mouse, so the keyboard is never opened — the
-same guarantee Layer 1 makes. It runs as a managed subprocess: if it dies, is
-missing, or emits something unparseable, Layer 1 continues unaffected and
-Layer 2 reports itself unavailable.
-
-**Why it is off by default.** It opens a second client on the same evdev node
-and parses a line of text per motion event, which costs meaningfully more than
-Layer 1's ~0.05% of a core. Turn it on when a capture comes back SOFTWARE.
-
-```bash
-sudo mouse_trap layer2      # verify the parser against your libinput build
-# then set [libinput] enabled = true and:
-mouse_trap reload
-```
-
-`mouse_trap layer2` exists because `debug-events` output has shifted across
-libinput releases. The parser is deliberately tolerant, and deliberately
-verifiable rather than trusted.
 
 ### Layer 3 — compositor cursor position (optional, not built)
 
@@ -500,9 +479,9 @@ This also dissolves the false-positive problem: a hard flick produces a big
 displacement too, but with *proportional* deltas. Only a mismatch is
 pathological.
 
-Layer 2 has already removed the hardest part of the calibration. Compare cursor
-displacement against Layer 2's accelerated output, which is in the units the
-compositor consumes, and no evdev-to-pixel constant is needed at all.
+The calibration it needs is already measured: the evdev-to-compositor factor
+is a single constant when the acceleration profile is flat (PLACEHOLDERS P4),
+so cursor displacement and summed evdev deltas can be compared directly.
 
 **If it is ever built**, keep the script tiny, wrap the timer body in
 try/catch, and remember that unloading it over D-Bus is a one-line back-out
@@ -599,17 +578,6 @@ p99.9, `--path` to read a specific histogram file.
 
 Runs the daemon in the foreground. systemd does this for you.
 
-#### `sudo mouse_trap layer2`
-
-Verifies that Layer 2 can parse the locally installed `libinput debug-events`
-output, and prints a sample of what it parsed. Run it once before enabling
-Layer 2.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--seconds N` | 3.0 | How long to sample |
-| `--raw` | off | Also note that the shown lines are what matched, for debugging the parser |
-
 #### `sudo mouse_trap scan`
 
 One-shot game classification dump: which processes matched, which rule matched
@@ -704,16 +672,6 @@ Ignored entirely in `learn` mode. See
 | `exclude_comm` | 13 Wine infrastructure names | Terminal exclusions |
 | `match_path_contains` | `steamapps/common/,/lutris/` | Path rule |
 | `match_regex` | *(empty)* | Extra regexes for `comm` and exe path |
-
-### `[libinput]`
-
-Layer 2. See [§6](#6-the-diagnostic-layers).
-
-| Key | Default | Meaning |
-|---|---|---|
-| `enabled` | `false` | Whether to run `libinput debug-events` alongside Layer 1 |
-| `binary` | `libinput` | Path to the libinput tool |
-| `capacity_events` | 60000 | Post-acceleration events retained (~60 s at 1000 Hz) |
 
 ### `[control]`
 

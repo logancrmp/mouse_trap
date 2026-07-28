@@ -84,8 +84,7 @@ class CaptureWriter:
         return f"{stamp}.{millis:03d}-{kind}"
 
     def write(self, *, kind: str, raw_events: bytes, header_extra: dict,
-              note: str | None = None, capture_id: str | None = None,
-              extra_lines=None) -> str | None:
+              note: str | None = None, capture_id: str | None = None) -> str | None:
         """Write one capture.  Returns its id, or None if gated or failed.
 
         Gating is re-checked here so callers cannot bypass it by accident.
@@ -126,12 +125,6 @@ class CaptureWriter:
                 handle.write("\n")
                 for line in iter_event_lines(raw_events):
                     handle.write(line)
-                    handle.write("\n")
-                # Layer 2 entries follow the evdev stream, tagged so a reader
-                # can tell them apart; anything without a "t" key is ignored
-                # by the Layer 1 analysis
-                for entry in (extra_lines or []):
-                    handle.write(json.dumps(entry, separators=(",", ":")))
                     handle.write("\n")
         except OSError:
             self.errors += 1

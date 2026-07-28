@@ -156,10 +156,15 @@ def test_inconclusive_when_coverage_was_lost():
     assert analysis["syn_dropped"] == 4
 
 
-def test_syn_dropped_outranks_an_otherwise_clear_hardware_signature():
+def test_syn_dropped_does_not_erase_positive_evidence():
+    """A coverage gap undermines an argument from absence. It cannot un-record
+    a delta that was captured, so a clear finding still stands -- with the gap
+    reported alongside it."""
     events = motion_events([(2, 2)] * 100 + [(-30000, -30000)])
     analysis = rp.analyze_capture(header(self_stats={"syn_dropped": 1}), events)
-    assert analysis["verdict"] == rp.VERDICT_INCONCLUSIVE
+    assert analysis["verdict"] == rp.VERDICT_HARDWARE
+    assert "SYN_DROPPED" in analysis["detail"]
+    assert "does not affect what was recorded here" in analysis["detail"]
 
 
 def test_lone_report_has_no_baseline_and_still_counts_as_an_outlier():
@@ -467,8 +472,6 @@ def test_check_without_a_note_or_a_trigger_time():
     assert "peak displacement" in text
 
 
-# -- Layer 2: post-acceleration ---------------------------------------------
-
 def accel(dx, dy, us=None, ux=None, uy=None):
     entry = {"li": 1, "us": us if us is not None else TRIGGER_US, "dx": dx, "dy": dy}
     if ux is not None:
@@ -476,146 +479,134 @@ def accel(dx, dy, us=None, ux=None, uy=None):
     return entry
 
 
-def test_split_layers_separates_the_two_streams():
-    events = motion_events([(1, 1)]) + [accel(2.0, 0.0)]
-    layer1, layer2 = rp.split_layers(events)
-    assert len(layer1) == 3 and len(layer2) == 1
+# -- sustained runaway ------------------------------------------------------
+#
+# Shapes taken from real captures of a failing mouse: 82-228 consecutive
+# reports holding a direction to within 0.06-0.78 degrees with magnitude
+# variation of 0.14-0.21, against normal motion whose p99 was 9-13 units.
+
+def runaway_events(n=228, dx=376, dy=275, jitter=1, quiet=200):
+    """Ordinary motion, then a burst of near-identical reports, then quiet."""
+    import random
+    rng = random.Random(4)
+    before = [(rng.randint(-4, 4), rng.randint(-4, 4)) for _ in range(quiet)]
+    burst = [(dx + rng.randint(-jitter, jitter), dy + rng.randint(-jitter, jitter))
+             for _ in range(n)]
+    after = [(rng.randint(-4, 4), rng.randint(-4, 4)) for _ in range(quiet)]
+    return motion_events(before + burst + after)
 
 
-def test_layer1_analysis_ignores_layer2_records():
-    """A Layer 1 reader must not mistake libinput entries for evdev events."""
-    quiet = motion_events([(5, 5)] * 50)
-    with_l2 = quiet + [accel(1.0, 1.0)]
-    assert (rp.analyze_capture(header(), quiet)["motion_reports"]
-            == rp.analyze_capture(header(), with_l2)["motion_reports"])
+def test_a_sustained_runaway_is_hardware():
+    analysis = rp.analyze_capture(header(), runaway_events())
+    assert analysis["verdict"] == rp.VERDICT_HARDWARE
+    assert analysis["pattern"] == "sustained"
+    assert analysis["runaway"]["reports"] == 228
+    assert "consecutive reports" in analysis["headline"]
 
 
-def test_analyze_layer2_when_absent():
-    assert rp.analyze_layer2([], 300) == {"available": False}
-
-
-def test_analyze_layer2_finds_the_peak():
-    entries = [accel(1.0, 0.0), accel(-30.0, -40.0), accel(2.0, 0.0)]
-    result = rp.analyze_layer2(entries, jump_floor=300)
-    assert result["available"] is True
-    assert result["peak_displacement"] == 50.0
-    assert (result["peak_dx"], result["peak_dy"]) == (-30.0, -40.0)
-    assert result["exceeds_floor"] is False
-
-
-def test_analyze_layer2_measures_amplification():
-    """Flat acceleration should track 1:1; a large ratio is the finding."""
-    entries = [accel(1.0, 0.0, ux=1.0, uy=0.0),
-               accel(600.0, 0.0, ux=6.0, uy=0.0)]
-    result = rp.analyze_layer2(entries, jump_floor=300)
-    assert result["exceeds_floor"] is True
-    assert result["peak_unaccelerated"] == 6.0
-    assert result["amplification"] == 100.0
-
-
-def test_analyze_layer2_without_unaccelerated_values():
-    result = rp.analyze_layer2([accel(500.0, 0.0)], jump_floor=300)
-    assert "amplification" not in result
-    assert "peak_unaccelerated" not in result
-
-
-def test_acceleration_verdict_when_the_kernel_saw_nothing_but_libinput_did():
-    """The specific answer Layer 2 exists to give."""
-    events = motion_events([(5, 5)] * 100) + [
-        accel(1.0, 0.0, ux=1.0, uy=0.0),
-        accel(-900.0, -600.0, ux=-9.0, uy=-6.0),
-    ]
+def test_the_burst_does_not_set_its_own_baseline():
+    """The failure this replaced: a 228-report burst dragged p99 up to its own
+    level, turning a 97x outlier into an unremarkable 2.1x."""
+    events = runaway_events()
     analysis = rp.analyze_capture(header(), events)
-    assert analysis["verdict"] == rp.VERDICT_ACCELERATION
-    assert "between evdev and the compositor" in analysis["detail"]
-    assert "amplification" in analysis["detail"]
+    reports = rp.reports_from_events(events)
+    naive_p99 = rp._percentile(sorted(r["disp"] for r in reports), 99.0)
+    assert naive_p99 > 300              # the poisoned figure
+    assert analysis["baseline_p99"] < 20  # the honest one
+    assert analysis["ratio"] > rp.OUTLIER_RATIO
 
 
-def test_hardware_verdict_still_wins_over_layer2():
-    """If the kernel received the jump, Layer 2 does not change the answer."""
-    events = motion_events([(4, 3)] * 200 + [(-28000, -17000)]) + [
-        accel(-9000.0, -6000.0)]
-    assert rp.analyze_capture(header(), events)["verdict"] == rp.VERDICT_HARDWARE
+def test_burst_metrics_describe_the_shape():
+    analysis = rp.analyze_capture(header(), runaway_events())
+    burst = analysis["runaway"]
+    assert burst["angle_sd_deg"] < rp.BURST_MAX_ANGLE_SD_DEG
+    assert burst["magnitude_cv"] < rp.BURST_MAX_MAGNITUDE_CV
+    assert burst["duration_ms"] > 0
+    assert burst["total_displacement"] > 100_000
+    assert burst["machine_like"] is True
 
 
-def test_software_verdict_is_narrowed_when_layer2_agrees():
-    events = motion_events([(5, 5)] * 100) + [accel(6.0, 6.0)]
-    analysis = rp.analyze_capture(header(), events)
-    assert analysis["verdict"] == rp.VERDICT_SOFTWARE
-    assert "acceleration path is ruled out" in analysis["detail"]
-    assert "compositor is the remaining suspect" in analysis["detail"]
+def test_the_largest_burst_is_the_one_reported():
+    """Two bursts: the headline must describe the same one the peak refers to."""
+    import random
+    rng = random.Random(7)
+    # realistic proportions: a capture is mostly ordinary motion
+    quiet = [(rng.randint(-3, 3), rng.randint(-3, 3)) for _ in range(600)]
+    small = [(200, 150)] * 40
+    large = [(400, 300)] * 200
+    analysis = rp.analyze_capture(
+        header(), motion_events(quiet + small + quiet + large + quiet))
+    assert len(analysis["bursts"]) == 2
+    assert analysis["runaway"]["reports"] == 200
 
 
-def test_software_verdict_says_so_when_layer2_was_not_recording():
-    analysis = rp.analyze_capture(header(), motion_events([(5, 5)] * 100))
-    assert analysis["verdict"] == rp.VERDICT_SOFTWARE
-    assert "Layer 2 was not recording" in analysis["detail"]
-    assert "enable" in analysis["detail"]
+def test_a_hand_flick_is_not_a_runaway():
+    """Real motion ramps up and down and wanders in direction."""
+    import math, random
+    rng = random.Random(11)
+    flick = []
+    for i in range(60):
+        speed = 300 * math.sin(math.pi * i / 60)       # accelerate, decelerate
+        angle = math.radians(40 + rng.uniform(-12, 12))  # hand wander
+        flick.append((int(speed * math.cos(angle)), int(speed * math.sin(angle))))
+    analysis = rp.analyze_capture(header(), motion_events(flick))
+    assert analysis["runaway"] is None
+    assert analysis["verdict"] != rp.VERDICT_HARDWARE
 
 
-def test_syn_dropped_still_outranks_a_layer2_finding():
-    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0)]
-    analysis = rp.analyze_capture(header(self_stats={"syn_dropped": 1}), events)
-    assert analysis["verdict"] == rp.VERDICT_INCONCLUSIVE
+def test_a_short_burst_is_not_enough():
+    """Below the minimum length it is not distinguishable from a flick."""
+    events = runaway_events(n=rp.BURST_MIN_REPORTS - 1)
+    assert rp.analyze_capture(header(), events)["runaway"] is None
 
 
-def test_render_capture_shows_the_layer2_block():
-    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0, ux=-9.0, uy=0.0)]
-    text = rp.render_capture(header(), events)
-    assert "layer 2 (post-acceleration)" in text
-    assert "unaccelerated at peak" in text
-    assert "100.0x amplification" in text
+def test_a_wandering_burst_is_not_machine_like():
+    import random
+    rng = random.Random(3)
+    burst = [(400 + rng.randint(-200, 200), 300 + rng.randint(-200, 200))
+             for _ in range(120)]
+    analysis = rp.analyze_capture(header(), motion_events([(2, 2)] * 200 + burst))
+    assert analysis["runaway"] is None
 
 
-def test_render_capture_omits_layer2_when_absent():
-    assert "layer 2 (post-acceleration)" not in rp.render_capture(
-        header(), motion_events([(5, 5)] * 20))
+def test_find_bursts_needs_consecutive_reports():
+    reports = rp.reports_from_events(motion_events(
+        [(500, 0), (1, 0)] * 60))                     # alternating, never a run
+    assert rp.find_bursts(reports, floor=100) == []
 
 
-def test_check_shows_layer2_and_its_next_steps():
-    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0, ux=-9.0, uy=0.0)]
-    text = check_text(events)
-    assert "ACCELERATION / DRIVER" in text
-    assert "Layer 2 (post-acceleration)" in text
-    assert "amplification" in text
-    assert "acceleration profile" in text
+def test_find_bursts_closes_a_run_at_the_end():
+    reports = rp.reports_from_events(motion_events([(1, 0)] * 5 + [(500, 0)] * 40))
+    assert len(rp.find_bursts(reports, floor=100)) == 1
 
 
-def test_check_omits_the_layer2_block_when_absent():
-    assert "Layer 2 (post-acceleration)" not in check_text(
-        motion_events([(5, 5)] * 20))
+def test_circular_sd_handles_wraparound():
+    import math
+    around_pi = [math.pi - 0.01, -math.pi + 0.01, math.pi]
+    assert rp._circular_sd_deg(around_pi) < 2.0
+    assert rp._circular_sd_deg([0.0]) == 0.0
 
 
-def test_digest_carries_the_layer2_finding():
-    events = motion_events([(5, 5)] * 50) + [accel(-900.0, 0.0)]
-    analysis = rp.analyze_capture(header(), events)
+def test_render_capture_lists_the_bursts():
+    text = rp.render_capture(header(), runaway_events())
+    assert "sustained bursts" in text
+    assert "machine-like" in text
+    assert "YES" in text
+
+
+def test_check_shows_the_runaway_and_points_at_the_device():
+    text = check_text(runaway_events())
+    assert "HARDWARE (the device itself)" in text
+    assert "Sustained runaway" in text
+    assert "direction held" in text
+    assert "Clean the sensor lens" in text
+    assert "wired" in text
+
+
+def test_digest_carries_the_runaway():
+    analysis = rp.analyze_capture(header(), runaway_events())
     digest = rp.build_digest(analysis, header())
-    assert digest["layer2_post_acceleration"]["peak_displacement"] == 900.0
-    assert "after pointer acceleration" in digest["briefing"]
-
-
-def test_analyze_layer2_with_a_single_event_has_no_baseline():
-    result = rp.analyze_layer2([accel(10.0, 0.0)], jump_floor=300)
-    assert result["events"] == 1
-    assert result["p99"] == 0.0
-
-
-def test_analyze_layer2_ignores_a_zero_unaccelerated_peak():
-    """A zero unaccelerated value cannot yield a meaningful ratio."""
-    result = rp.analyze_layer2([accel(500.0, 0.0, ux=0.0, uy=0.0)], jump_floor=300)
-    assert result["peak_unaccelerated"] == 0.0
-    assert "amplification" not in result
-
-
-def test_render_capture_layer2_without_unaccelerated_values():
-    events = motion_events([(5, 5)] * 20) + [accel(-900.0, 0.0)]
-    text = rp.render_capture(header(), events)
-    assert "layer 2 (post-acceleration)" in text
-    assert "unaccelerated at peak" not in text
-
-
-def test_check_layer2_without_amplification():
-    events = motion_events([(5, 5)] * 20) + [accel(-900.0, 0.0)]
-    text = check_text(events)
-    assert "peak toward compositor" in text
-    assert "amplification" not in text
+    assert digest["pattern"] == "sustained"
+    assert digest["runaway"]["reports"] == 228
+    assert len(digest["sustained_bursts"]) == 1
+    assert "hundreds that agree" in digest["briefing"]

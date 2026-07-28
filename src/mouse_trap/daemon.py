@@ -28,8 +28,6 @@ from .config import Config
 from .control import ControlServer, ControlTarget
 from .games import ProcessScanner, ScanResult
 from .histogram import Histogram
-from .libinput import (LibinputMonitor, LibinputUnavailable,
-                       summarize_accel)
 from .ring import RingBuffer
 from .threshold import ThresholdEvaluator, summarize_deltas
 
@@ -96,7 +94,6 @@ class Daemon(ControlTarget):
             config.timing.batch_window_max_ms, config.timing.kernel_buffer_events,
             config.timing.adaptive)
         self.evaluator = self._build_evaluator(config)
-        self.layer2 = self._build_layer2(config)
 
         now = self.clock.monotonic()
         self.state = STATE_ACTIVE
@@ -143,51 +140,6 @@ class Daemon(ControlTarget):
         return ThresholdEvaluator(
             enabled, config.threshold.single_report_delta,
             config.threshold.window_ms, config.threshold.window_displacement)
-
-    def _build_layer2(self, config: Config):
-        """Layer 2 is optional and independently failable: if libinput is
-        missing or refuses to start, Layer 1 carries on regardless."""
-        if not config.libinput.enabled:
-            return None
-        return LibinputMonitor(
-            config.device.path, self.clock,
-            capacity=config.libinput.capacity_events,
-            binary=config.libinput.binary, logger=self.log)
-
-    def _start_layer2(self) -> None:
-        if self.layer2 is None or self.layer2.running:
-            return
-        try:
-            self.layer2.start()
-        except LibinputUnavailable as exc:
-            self.log.warning("mouse_trap: Layer 2 unavailable: %s", exc)
-            self.layer2 = None
-
-    def _stop_layer2(self) -> None:
-        if self.layer2 is not None:
-            self.layer2.stop()
-
-    def _reload_layer2(self, old_config, new: Config) -> str | None:
-        """Apply a [libinput] change live.
-
-        Enabling Layer 2 and reloading has to actually start it, otherwise the
-        documented way to turn it on silently does nothing.  An unchanged
-        section is left strictly alone so a reload never interrupts a running
-        subprocess for no reason.
-        """
-        if old_config == new.libinput:
-            return None
-        was_running = self.layer2 is not None and self.layer2.running
-        self._stop_layer2()
-        self.layer2 = self._build_layer2(new)
-        if self.layer2 is None:
-            return "layer 2 disabled" if was_running else None
-        if self.state == STATE_ACTIVE and self.source.is_open:
-            self._start_layer2()
-            if self.layer2 is None:
-                return "layer 2 enabled but libinput is unavailable"
-            return "layer 2 enabled"
-        return "layer 2 enabled, starts with the device"
 
     def lock_memory(self) -> tuple[bool, str]:
         """mlockall (DOCUMENTATION.md §4).  Failure is a warning, never fatal."""
@@ -244,7 +196,6 @@ class Daemon(ControlTarget):
                            exc, self.reconnect_backoff_ms / 1000.0)
             return False
         self._account(now)
-        self._start_layer2()
         self.connects += 1
         self.reconnect_backoff_ms = float(self.config.device.reconnect_backoff_min_ms)
         self.log.info("mouse_trap: device connected: %s", self.config.device.path)
@@ -266,7 +217,6 @@ class Daemon(ControlTarget):
         self.log.warning("mouse_trap: device disconnected: %s", exc)
 
     def _close_device(self) -> None:
-        self._stop_layer2()
         if self.source.is_open:
             self._account()
             self.source.close()
@@ -387,7 +337,6 @@ class Daemon(ControlTarget):
         self._pending_capture = None
         cutoff = pending["realtime"] - self.config.capture.pre_capture_seconds
         raw = self.ring.snapshot_since(cutoff)
-        accel = self.layer2.snapshot_since(cutoff) if self.layer2 else []
         header_extra = {
             "trigger": pending["trigger"],
             "batch": pending["batch"],
@@ -396,12 +345,10 @@ class Daemon(ControlTarget):
             "state": self.state,
             "games": [m.to_dict() for m in self.last_scan.matches],
             "self_stats": self.self_stats(),
-            "layer2": summarize_accel(accel),
         }
         written = self.captures.write(
             kind=pending["kind"], raw_events=raw, header_extra=header_extra,
-            note=pending["note"], capture_id=pending["id"],
-            extra_lines=accel)
+            note=pending["note"], capture_id=pending["id"])
         if written is None:
             self.log.warning("mouse_trap: capture %s was not written", pending["id"])
         else:
@@ -497,12 +444,6 @@ class Daemon(ControlTarget):
         if self.control is not None and self.control.sock is not None:
             control_fd = self.control.fileno()
             poller.register(control_fd, select.POLLIN)
-        layer2_fd = -1
-        if self.layer2 is not None:
-            fd = self.layer2.fileno()
-            if fd is not None:
-                layer2_fd = fd
-                poller.register(layer2_fd, select.POLLIN)
 
         timeout_ms = self._timeout_ms(now)
         try:
@@ -522,8 +463,6 @@ class Daemon(ControlTarget):
             if control_fd >= 0:
                 self.control.service()
             self.drain_once(woke_mono)
-        if layer2_fd >= 0 and layer2_fd in ready_fds:
-            self.layer2.drain()
 
         self._housekeeping()
 
@@ -588,7 +527,6 @@ class Daemon(ControlTarget):
         self._account()
         self.flush_histogram()
         self._close_device()
-        self._stop_layer2()
         if self.control is not None:
             self.control.close()
         self.log.info("mouse_trap: stopped (%s); coverage %.2f%%",
@@ -615,8 +553,6 @@ class Daemon(ControlTarget):
             "disconnects": self.disconnects,
             "reloads": self.reloads,
             "mlock": self.mlock_message,
-            "layer2": self.layer2.stats() if self.layer2 else {"running": False,
-                                                              "enabled": False},
         }
 
     # -- ControlTarget ---------------------------------------------------
@@ -679,7 +615,6 @@ class Daemon(ControlTarget):
         if new.capture.ring_capacity_events != self.config.capture.ring_capacity_events:
             notes.append("ring_capacity_events change needs a restart")
         old_mode = self.config.capture.mode
-        old_libinput = self.config.libinput
         self.config = new
         self.evaluator = self._build_evaluator(new)
         self.window = ev.AdaptiveWindow(
@@ -692,9 +627,6 @@ class Daemon(ControlTarget):
             self.scanner = ProcessScanner(new.games, self.scanner.proc_root)
         if new.capture.mode != old_mode:
             notes.append(f"mode {old_mode} -> {new.capture.mode}")
-        layer2_note = self._reload_layer2(old_libinput, new)
-        if layer2_note:
-            notes.append(layer2_note)
         self.reloads += 1
         for warning in new.warnings:
             self.log.warning("mouse_trap: config: %s", warning)

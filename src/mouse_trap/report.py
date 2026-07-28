@@ -143,13 +143,42 @@ JUMP_FLOOR = 300
 #: it counts as categorically different rather than just "the biggest one".
 OUTLIER_RATIO = 8.0
 
+# -- sustained runaway detection -------------------------------------------
+#
+# A fault that lasts is not a big single report; it is hundreds of consecutive
+# ones. That breaks a naive percentile baseline, because the anomaly becomes a
+# large enough share of the capture to drag the percentile up to its own level:
+# measured on real captures, p99 over all reports read 467 while p99 with the
+# bursts excluded read 10. Comparing the peak against the poisoned figure
+# turned a 97x outlier into an unremarkable 2.1x.
+#
+# So bursts are found first and excluded from the baseline, and a burst that is
+# both long and internally consistent is itself the finding. Thresholds below
+# are set from four measured bursts (angle spread 0.06-0.78 degrees, magnitude
+# variation 0.14-0.21) with wide margin, since a hand cannot approach either.
+
+#: A report joins a burst above this, whichever is larger: an absolute floor,
+#: or a multiple of the capture's own median. The median is robust while the
+#: anomaly is a minority of the capture, which a 60 s window around a burst of
+#: a few hundred milliseconds comfortably satisfies; the absolute floor is what
+#: carries the rare case of a capture that is mostly burst.
+BURST_MIN_UNITS = 40
+BURST_MEDIAN_RATIO = 20
+
+#: Long enough that no flick reaches it: 20 reports is 20 ms at 1000 Hz.
+BURST_MIN_REPORTS = 20
+
+#: Direction spread over the whole burst. Hand tremor alone exceeds this.
+BURST_MAX_ANGLE_SD_DEG = 3.0
+
+#: Magnitude variation. Real motion accelerates and decelerates; a stuck
+#: sensor readout repeats almost the same value.
+BURST_MAX_MAGNITUDE_CV = 0.35
+
 VERDICT_HARDWARE = "hardware"
 VERDICT_SOFTWARE = "software"
 VERDICT_INCONCLUSIVE = "inconclusive"
 VERDICT_NO_DATA = "no_data"
-#: Layer 2 only: nothing large reached the kernel, but something large reached
-#: the compositor, so the motion was introduced in between
-VERDICT_ACCELERATION = "acceleration"
 
 EV_SYN, EV_REL = 0, 2
 SYN_REPORT, REL_X, REL_Y = 0, 0, 1
@@ -179,52 +208,57 @@ def reports_from_events(events) -> list[dict]:
     return out
 
 
-def split_layers(events):
-    """Separate Layer 1 (evdev) records from Layer 2 (libinput) records.
+def _circular_sd_deg(angles) -> float:
+    """Angular spread, handling wraparound.  0 means perfectly straight."""
+    import math
+    if len(angles) < 2:
+        return 0.0
+    cos = sum(math.cos(a) for a in angles) / len(angles)
+    sin = sum(math.sin(a) for a in angles) / len(angles)
+    r = math.hypot(cos, sin)
+    return math.degrees(math.sqrt(max(0.0, -2.0 * math.log(max(r, 1e-12)))))
 
-    Layer 2 entries carry ``"li"``; Layer 1 entries carry ``"t"``. A reader
-    that knows only about Layer 1 ignores the rest automatically.
-    """
-    layer1, layer2 = [], []
-    for event in events:
-        (layer2 if event.get("li") else layer1).append(event)
-    return layer1, layer2
+
+def find_bursts(reports, floor: float, min_reports: int = BURST_MIN_REPORTS):
+    """Runs of consecutive reports at or above ``floor``."""
+    bursts, current = [], []
+    for report in reports:
+        if report["disp"] >= floor:
+            current.append(report)
+        elif current:
+            if len(current) >= min_reports:
+                bursts.append(current)
+            current = []
+    if len(current) >= min_reports:
+        bursts.append(current)
+    return bursts
 
 
-def analyze_layer2(entries, jump_floor: int) -> dict:
-    """What the compositor was about to receive.
-
-    The interesting quantity is the peak accelerated displacement. If that is
-    large while the kernel saw nothing unusual, the motion was manufactured
-    between evdev and the compositor -- which is a far more specific answer
-    than "something above the kernel".
-    """
-    if not entries:
-        return {"available": False}
-    disps = [(e["dx"] ** 2 + e["dy"] ** 2) ** 0.5 for e in entries]
-    index = max(range(len(disps)), key=lambda i: disps[i])
-    peak = entries[index]
-    ordered = sorted(disps)
-    result = {
-        "available": True,
-        "events": len(entries),
-        "peak_displacement": round(disps[index], 2),
-        "peak_dx": peak["dx"],
-        "peak_dy": peak["dy"],
-        "peak_us": peak["us"],
-        "p99": round(_percentile(ordered[:-1] or [0.0], 99.0), 2),
-        "exceeds_floor": disps[index] >= jump_floor,
+def burst_metrics(burst, trigger_us: int) -> dict:
+    """Describe one burst.  The shape is what identifies it, not the size."""
+    import math
+    mags = [r["disp"] for r in burst]
+    angles = [math.atan2(r["dy"], r["dx"]) for r in burst]
+    mean = sum(mags) / len(mags)
+    variance = sum((m - mean) ** 2 for m in mags) / len(mags)
+    angle_sd = _circular_sd_deg(angles)
+    cv = (variance ** 0.5 / mean) if mean else 0.0
+    duration_us = burst[-1]["us"] - burst[0]["us"]
+    return {
+        "reports": len(burst),
+        "duration_ms": round(duration_us / 1000.0, 1),
+        "total_displacement": int(sum(mags)),
+        "peak": max(mags),
+        "mean": round(mean, 1),
+        "angle_deg": round(math.degrees(sum(angles) / len(angles)), 1),
+        "angle_sd_deg": round(angle_sd, 2),
+        "magnitude_cv": round(cv, 3),
+        "start_offset_s": round((burst[0]["us"] - trigger_us) / 1e6, 3)
+                          if trigger_us else None,
+        "machine_like": (len(burst) >= BURST_MIN_REPORTS
+                         and angle_sd <= BURST_MAX_ANGLE_SD_DEG
+                         and cv <= BURST_MAX_MAGNITUDE_CV),
     }
-    if "ux" in peak:
-        result["peak_unaccelerated"] = round(
-            (peak["ux"] ** 2 + peak["uy"] ** 2) ** 0.5, 2)
-        # with a flat acceleration profile these track each other; a large
-        # accelerated value against a small unaccelerated one is acceleration
-        # amplifying something small, not the device reporting something big
-        if result["peak_unaccelerated"] > 0:
-            result["amplification"] = round(
-                disps[index] / result["peak_unaccelerated"], 2)
-    return result
 
 
 def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
@@ -234,9 +268,7 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
     Returns a verdict plus the evidence behind it.  Every threshold used is
     reported alongside the conclusion so nothing is hidden in a constant.
     """
-    layer1_events, layer2_events = split_layers(events)
-    reports = reports_from_events(layer1_events)
-    layer2 = analyze_layer2(layer2_events, jump_floor)
+    reports = reports_from_events(events)
     trigger_us = int(float(header.get("realtime") or 0) * 1_000_000)
     self_stats = header.get("self_stats") or {}
     syn_dropped = self_stats.get("syn_dropped") or 0
@@ -247,9 +279,8 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
         "note": header.get("note"),
         "realtime": header.get("realtime"),
         "trigger_us": trigger_us,
-        "event_count": len(layer1_events),
+        "event_count": len(events),
         "motion_reports": len(reports),
-        "layer2": layer2,
         "syn_dropped": syn_dropped,
         "jump_floor": jump_floor,
         "outlier_ratio_required": outlier_ratio,
@@ -273,20 +304,37 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
 
     displacements = sorted(r["disp"] for r in reports)
     peak = max(reports, key=lambda r: r["disp"])
-    baseline_p99 = _percentile(displacements, 99.0)
     baseline_median = _percentile(displacements, 50.0)
-    # Compare the peak against the capture's own distribution excluding itself,
-    # so a single outlier cannot inflate the baseline it is measured against.
-    others = displacements[:-1] or [0]
-    others_p99 = _percentile(others, 99.0)
-    ratio = (peak["disp"] / others_p99) if others_p99 > 0 else None
+
+    # Find sustained runs first, then measure everything else against a
+    # baseline they are excluded from -- a burst long enough to matter is also
+    # long enough to drag a percentile up to its own level.
+    burst_floor = max(float(BURST_MIN_UNITS), baseline_median * BURST_MEDIAN_RATIO)
+    bursts = find_bursts(reports, burst_floor)
+    # A report never sets the baseline it is judged against: exclude the peak,
+    # and exclude every burst member, since a burst long enough to matter is
+    # long enough to drag a percentile up to its own level.
+    excluded = {id(r) for b in bursts for r in b}
+    excluded.add(id(peak))
+    outside = sorted(r["disp"] for r in reports if id(r) not in excluded)
+    baseline_p99 = _percentile(outside or displacements[:-1] or [0], 99.0)
+    ratio = (peak["disp"] / baseline_p99) if baseline_p99 > 0 else None
+
+    metrics = [burst_metrics(b, trigger_us) for b in bursts]
+    machine_like = [m for m in metrics if m["machine_like"]]
+    # report the largest, which is the one the peak evidence also refers to
+    runaway = (max(machine_like, key=lambda m: m["total_displacement"])
+               if machine_like else None)
 
     result.update(
         peak=peak,
         peak_offset_s=(peak["us"] - trigger_us) / 1e6 if trigger_us else None,
         baseline_p99=baseline_p99,
         baseline_median=baseline_median,
-        baseline_excluding_peak_p99=others_p99,
+        baseline_excluding_peak_p99=baseline_p99,
+        burst_floor=burst_floor,
+        bursts=metrics,
+        runaway=runaway,
         ratio=ratio,
         max_gap_us=max((r["gap_us"] or 0) for r in reports),
     )
@@ -294,16 +342,37 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
     stands_out = ratio is None or ratio >= outlier_ratio
     above_floor = peak["disp"] >= jump_floor
 
-    if syn_dropped:
+    # A coverage gap undermines an argument from *absence*, not one from
+    # presence: events the kernel overwrote cannot un-record a burst that was
+    # captured. So SYN_DROPPED is reported alongside a positive finding, and
+    # only decides the verdict when there is nothing else to go on.
+    dropped_note = (
+        f" ({syn_dropped} SYN_DROPPED occurred during this run, so some events "
+        f"were lost; that does not affect what was recorded here.)"
+        if syn_dropped else "")
+
+    if runaway is not None:
         result.update(
-            verdict=VERDICT_INCONCLUSIVE,
-            headline=f"Coverage gap: {syn_dropped} SYN_DROPPED in this run.",
+            verdict=VERDICT_HARDWARE,
+            pattern="sustained",
+            headline=(
+                f"The device emitted {runaway['reports']} consecutive reports of "
+                f"near-identical motion over {runaway['duration_ms']} ms."),
             detail=(
-                "The kernel overwrote events before mouse_trap read them, so "
-                "an absent delta cannot be trusted as evidence. Halve "
-                "batch_window_ms (PLACEHOLDER P1) and capture again."),
+                f"Mean {runaway['mean']} units per report, peaking at "
+                f"{runaway['peak']}, holding a direction of "
+                f"{runaway['angle_deg']} degrees to within "
+                f"{runaway['angle_sd_deg']} degrees for the whole run, and "
+                f"totalling {runaway['total_displacement']} units. A hand "
+                f"cannot hold a direction that steadily or a speed that "
+                f"constantly, and normal motion in this same capture peaks "
+                f"around {baseline_p99} units per report. The device reported "
+                f"motion that did not happen, so the fault is in the mouse or "
+                f"its link -- not the compositor and not this machine."
+                + dropped_note),
         )
     elif above_floor and stands_out:
+        result["pattern"] = "single_report"
         gap = peak["gap_us"]
         rf = ""
         if gap is not None and gap >= 8000:
@@ -319,9 +388,19 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
                       f"(dx={peak['dx']}, dy={peak['dy']})."),
             detail=(
                 f"That is {_ratio_text(ratio)} the 99th percentile of every "
-                f"other report in this same capture ({others_p99}). The device "
-                f"or its wireless link genuinely reported that motion, so the "
-                f"cause is hardware, RF or firmware -- not the compositor.{rf}"),
+                f"other report in this same capture ({baseline_p99}). The "
+                f"device or its wireless link genuinely reported that motion, "
+                f"so the cause is hardware, RF or firmware -- not the "
+                f"compositor.{rf}" + dropped_note),
+        )
+    elif syn_dropped:
+        result.update(
+            verdict=VERDICT_INCONCLUSIVE,
+            headline=f"Coverage gap: {syn_dropped} SYN_DROPPED in this run.",
+            detail=(
+                "The kernel overwrote events before mouse_trap read them, so "
+                "an absent delta cannot be trusted as evidence. Halve "
+                "batch_window_ms (PLACEHOLDER P1) and capture again."),
         )
     elif above_floor:
         result.update(
@@ -330,26 +409,10 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
                       f"of the capture is comparable."),
             detail=(
                 f"It is only {_ratio_text(ratio)} this capture's p99 "
-                f"({others_p99}), so it does not stand out as categorically "
+                f"({baseline_p99}), so it does not stand out as categorically "
                 f"different -- consistent with a hard flick. If the cursor "
                 f"visibly teleported here, capture again while holding the "
                 f"mouse still."),
-        )
-    elif layer2.get("exceeds_floor"):
-        result.update(
-            verdict=VERDICT_ACCELERATION,
-            headline=(f"Nothing large reached the kernel ({peak['disp']} units), "
-                      f"but libinput emitted {layer2['peak_displacement']} "
-                      f"toward the compositor."),
-            detail=(
-                f"The device did not report that motion, yet it existed by the "
-                f"time libinput had finished with it, so it was introduced "
-                f"between evdev and the compositor -- pointer acceleration or "
-                f"the driver stack, not the mouse and not the compositor."
-                + (f" libinput's own unaccelerated figure was "
-                   f"{layer2['peak_unaccelerated']}, an amplification of "
-                   f"{layer2['amplification']}x."
-                   if "amplification" in layer2 else "")),
         )
     else:
         detail = (
@@ -358,16 +421,6 @@ def analyze_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
             f"during this window, nothing from the device explains it, so "
             f"something above the kernel warped the pointer -- the "
             f"compositor or an application.")
-        if layer2.get("available"):
-            detail += (
-                f" Layer 2 agrees: libinput's largest output was only "
-                f"{layer2['peak_displacement']}, so the acceleration path is "
-                f"ruled out too and the compositor is the remaining suspect.")
-        else:
-            detail += (
-                " Layer 2 was not recording, so the acceleration path between "
-                "evdev and the compositor has not been ruled out -- enable "
-                "[libinput] and capture again to narrow it further.")
         result.update(
             verdict=VERDICT_SOFTWARE,
             headline=(f"No large delta reached the kernel: the biggest single "
@@ -462,18 +515,19 @@ def render_capture(header: dict, events, jump_floor: int = JUMP_FLOOR,
         lines.append(f"  {chunk}")
     lines.append("")
 
-    layer2 = analysis.get("layer2") or {}
-    if layer2.get("available"):
-        lines.append("layer 2 (post-acceleration)")
+    bursts = analysis.get("bursts") or []
+    if bursts:
+        lines.append(f"sustained bursts ({len(bursts)} found, floor "
+                     f"{analysis['burst_floor']:.0f} units)")
         lines.append("-" * 68)
-        lines.append(f"  events                 : {layer2['events']}")
-        lines.append(f"  peak displacement      : {layer2['peak_displacement']} "
-                     f"(dx={layer2['peak_dx']}, dy={layer2['peak_dy']})")
-        lines.append(f"  p99 excluding the peak : {layer2['p99']}")
-        if "peak_unaccelerated" in layer2:
-            lines.append(f"  unaccelerated at peak  : "
-                         f"{layer2['peak_unaccelerated']} "
-                         f"({layer2.get('amplification', '-')}x amplification)")
+        lines.append(f"  {'start':>10} {'ms':>7} {'reports':>8} {'mean':>7} "
+                     f"{'peak':>7} {'angle':>9} {'+/-':>7} {'mag cv':>7}  machine-like")
+        for b in bursts:
+            start = f"{b['start_offset_s']:+.3f}s" if b["start_offset_s"] is not None else "-"
+            lines.append(f"  {start:>10} {b['duration_ms']:>7.0f} {b['reports']:>8} "
+                         f"{b['mean']:>7.0f} {b['peak']:>7} {b['angle_deg']:>8.1f}d "
+                         f"{b['angle_sd_deg']:>6.2f}d {b['magnitude_cv']:>7.3f}  "
+                         f"{'YES' if b['machine_like'] else 'no'}")
         lines.append("")
 
     if analysis["motion_reports"]:
@@ -548,13 +602,31 @@ def _wrap(text: str, width: int) -> list[str]:
 # LLM.  Nothing here needs a learn period or a calibrated threshold.
 # ==========================================================================
 
+#: a sustained runaway is the device itself; RF corruption cannot sustain
+SUSTAINED_LABEL = "HARDWARE (the device itself)"
+
 VERDICT_LABELS = {
     VERDICT_HARDWARE: "HARDWARE / RF",
     VERDICT_SOFTWARE: "SOFTWARE (pointer warped above the kernel)",
     VERDICT_INCONCLUSIVE: "INCONCLUSIVE",
     VERDICT_NO_DATA: "NO DATA",
-    VERDICT_ACCELERATION: "ACCELERATION / DRIVER (between kernel and compositor)",
 }
+
+#: A sustained runaway points at the device itself rather than the link: a
+#: dropped or corrupted packet yields one bad report, never hundreds that
+#: agree with each other.
+SUSTAINED_NEXT_STEPS = [
+    "The device reported motion that did not happen, for long enough that a",
+    "corrupted packet cannot explain it -- a lost packet gives one bad report,",
+    "not hundreds that agree. Suspect the sensor or its firmware:",
+    "  1. Clean the sensor lens and try a different surface. Debris causing",
+    "     tracking runaway is the cheapest explanation.",
+    "  2. Run the mouse wired for a day. If it still happens on cable, the",
+    "     wireless link is exonerated and it is the mouse.",
+    "  3. Check for a firmware update from the vendor.",
+    "  4. If it persists, the mouse is faulty. Keep these captures as",
+    "     evidence for a warranty claim.",
+]
 
 VERDICT_NEXT_STEPS = {
     VERDICT_HARDWARE: [
@@ -573,14 +645,6 @@ VERDICT_NEXT_STEPS = {
         "Capture again. If the cursor visibly teleported, try to hit the key",
         "faster, and keep the mouse still afterwards so the jump stands out",
         "against a quiet background.",
-    ],
-    VERDICT_ACCELERATION: [
-        "The mouse is not at fault and neither is the compositor. Try a",
-        "different pointer acceleration profile (flat vs adaptive) and see",
-        "whether the jumps change character:",
-        "  kcmshell6 kcm_mouse      # or your desktop's pointer settings",
-        "If flat acceleration stops it, the fault is in the acceleration",
-        "curve. Report it against libinput with this capture attached.",
     ],
     VERDICT_NO_DATA: [
         "Check that the daemon is running and the device is open:",
@@ -609,10 +673,11 @@ BRIEFING = (
     "control group recorded seconds earlier under identical conditions. A "
     "long inter-report gap immediately before a spike is the fingerprint of a "
     "dropped RF packet; a spike with no preceding gap points to corruption or "
-    "a parsing fault instead. When a 'layer2' block is present it shows what "
-    "libinput produced after pointer acceleration, i.e. what the compositor "
-    "was about to act on: a large value there against a small one from the "
-    "kernel means the motion was manufactured between the two."
+"a parsing fault instead. A 'runaway' block, when present, is the "
+"stronger finding: the device emitted many consecutive reports holding a "
+"near-constant direction and magnitude, which a hand cannot produce and a "
+"corrupted packet cannot explain, since a lost packet yields one bad "
+"report rather than hundreds that agree."
 )
 
 
@@ -657,6 +722,9 @@ def build_digest(analysis: dict, header: dict, top: int = 40,
             "outlier_ratio_required": analysis.get("outlier_ratio_required"),
             "syn_dropped_in_run": analysis.get("syn_dropped"),
         },
+        "sustained_bursts": analysis.get("bursts"),
+        "runaway": analysis.get("runaway"),
+        "pattern": analysis.get("pattern"),
         "largest_reports": [
             {
                 "seconds_relative_to_keypress": round(
@@ -673,7 +741,6 @@ def build_digest(analysis: dict, header: dict, top: int = 40,
             "usb_receiver": context.get("usb"),
             "kernel_log_tail": (context.get("kernel_log") or [])[-kernel_log_lines:],
         },
-        "layer2_post_acceleration": analysis.get("layer2"),
         "daemon_self_stats": header.get("self_stats"),
         "games_running": header.get("games"),
         "source_capture_file": analysis.get("source_path"),
@@ -703,7 +770,9 @@ def render_check(analysis: dict, age_seconds: float | None,
         lines.append("     `mouse_trap status` and the Pause binding.")
         lines.append("")
 
-    lines.append(f"  RESULT     {VERDICT_LABELS.get(analysis['verdict'])}")
+    label = (SUSTAINED_LABEL if analysis.get("pattern") == "sustained"
+             else VERDICT_LABELS.get(analysis["verdict"]))
+    lines.append(f"  RESULT     {label}")
     lines.append("")
     for chunk in _wrap(analysis["headline"], 58):
         lines.append(f"             {chunk}")
@@ -711,6 +780,21 @@ def render_check(analysis: dict, age_seconds: float | None,
     for chunk in _wrap(analysis["detail"], 58):
         lines.append(f"             {chunk}")
     lines.append("")
+
+    runaway = analysis.get("runaway")
+    if runaway:
+        lines.append("  Sustained runaway")
+        lines.append(f"    duration               {runaway['duration_ms']} ms "
+                     f"over {runaway['reports']} consecutive reports")
+        lines.append(f"    mean / peak            {runaway['mean']} / "
+                     f"{runaway['peak']} units per report")
+        lines.append(f"    direction held         {runaway['angle_deg']}deg "
+                     f"+/- {runaway['angle_sd_deg']}deg for the whole run")
+        lines.append(f"    magnitude variation    "
+                     f"{runaway['magnitude_cv']} (a hand ramps; this does not)")
+        lines.append(f"    total motion           "
+                     f"{runaway['total_displacement']} units")
+        lines.append("")
 
     if analysis.get("motion_reports"):
         peak = analysis["peak"]
@@ -731,18 +815,10 @@ def render_check(analysis: dict, age_seconds: float | None,
             lines.append(f"    gap before the peak    {gap} us{note}")
         lines.append("")
 
-    layer2 = analysis.get("layer2") or {}
-    if layer2.get("available"):
-        lines.append(f"  Layer 2 (post-acceleration)")
-        lines.append(f"    peak toward compositor {layer2['peak_displacement']} "
-                     f"(dx={layer2['peak_dx']}, dy={layer2['peak_dy']})")
-        if "amplification" in layer2:
-            lines.append(f"    amplification          "
-                         f"{layer2['amplification']}x over unaccelerated")
-        lines.append("")
-
     lines.append("  What to do next")
-    for step in VERDICT_NEXT_STEPS.get(analysis["verdict"], []):
+    steps = (SUSTAINED_NEXT_STEPS if analysis.get("pattern") == "sustained"
+             else VERDICT_NEXT_STEPS.get(analysis["verdict"], []))
+    for step in steps:
         lines.append(f"    {step}")
     lines.append("")
 

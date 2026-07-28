@@ -201,8 +201,8 @@ nonzero exit rather than a bogus value.
 
 ### P4 — evdev units → compositor units = **exactly 2.0x** (2026-07-26)
 
-Measured with `sudo mouse_trap layer2`, comparing libinput's accelerated
-output against its own unaccelerated figures:
+Measured by comparing the input stack's accelerated output against its own
+unaccelerated figures:
 
 ```
    unaccel dx    accel dx     ratio
@@ -243,9 +243,8 @@ of any movement are libinput's smoothing ramping up, and reading them as the
 factor gives both a wrong number and a wrong conclusion about which
 acceleration profile is in use.
 
-**For Layer 3.** The ratio test needs no calibration constant at all if cursor
-displacement is compared against Layer 2's accelerated output, which is
-already in the units the compositor consumes.
+**For Layer 3.** Multiply this factor by the display scale to convert evdev
+units to logical pixels.
 
 ### P5 — Mouse report rate = **1000 Hz** (2026-07-25)
 

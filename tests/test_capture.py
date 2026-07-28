@@ -398,22 +398,3 @@ def test_latest_capture(tmp_path):
     write_capture(directory, "a.jsonl", {"capture_id": "a", "realtime": 1.0}, [])
     write_capture(directory, "b.jsonl", {"capture_id": "b", "realtime": 2.0}, [])
     assert cap.latest_capture(directory).endswith("b.jsonl")
-
-
-def test_write_appends_layer2_lines_after_the_evdev_stream(writer, cfg):
-    """Layer 2 entries are tagged so a Layer 1 reader ignores them."""
-    accel = [{"li": 1, "us": 5, "dx": 1.5, "dy": -2.0},
-             {"li": 1, "us": 6, "dx": 0.0, "dy": 0.5}]
-    capture_id = writer.write(kind="manual", raw_events=motion_stream([(1, 2)]),
-                              header_extra={}, extra_lines=accel)
-    _, lines = read_capture(os.path.join(cfg.captures_dir, capture_id + ".jsonl"))
-    assert len(lines) == 5                       # 3 evdev + 2 libinput
-    assert [line.get("li") for line in lines] == [None, None, None, 1, 1]
-    assert lines[3]["dx"] == 1.5
-
-
-def test_write_with_no_layer2_lines_is_unchanged(writer, cfg):
-    capture_id = writer.write(kind="manual", raw_events=motion_stream([(1, 2)]),
-                              header_extra={}, extra_lines=None)
-    _, lines = read_capture(os.path.join(cfg.captures_dir, capture_id + ".jsonl"))
-    assert len(lines) == 3
