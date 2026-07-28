@@ -423,18 +423,17 @@ Layer 3 would sample the compositor's own cursor position and compare its
 displacement against the motion the lower layers recorded. It is deliberately
 optional, and most users will never need it.
 
-**Why it is usually unnecessary.** With Layers 1 and 2 both recording, a jump
-that appears in neither has already been narrowed to the compositor by
-elimination: the device did not report it, and it did not exist by the time
-libinput had finished with it, so it was introduced after that. Layer 3 would
-confirm that conclusion *directly* rather than by inference. That is a real
-gain in certainty, but it is a second opinion on an answer you already have.
+**Why it is usually unnecessary.** Layer 1 answers the question that decides
+what to do next. If the motion is present in the kernel's stream, the fault is
+at or below the device and nothing above it matters. If it is absent, the
+pointer was moved by something above the kernel -- and Layer 3 would identify
+*which* component, rather than change the class of fault. That is a real gain
+in certainty, but it refines an answer you already have.
 
-**Why it is not on by default.** It requires running a script inside the
-compositor, on what is usually the user's only desktop. A buggy script can
-degrade or hang the session. That is a categorically different risk from
-Layers 1 and 2, which are read-only observers in their own processes and
-cannot affect the pointer at all.
+**Why it is not built.** It requires running a script inside the compositor,
+on what is usually the user's only desktop. A buggy script can degrade or hang
+the session. That is a categorically different risk from Layer 1, a read-only
+observer in its own process that cannot affect the pointer at all.
 
 **When it is worth building.** Two cases justify the risk:
 
